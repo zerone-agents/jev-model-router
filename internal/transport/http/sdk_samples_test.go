@@ -113,7 +113,7 @@ func TestAgentSDKSimpleQuerySample(t *testing.T) {
 					State struct {
 						Tools      json.RawMessage
 						Candidates []any
-						Messages   []map[string]json.RawMessage
+						History    []map[string]json.RawMessage `json:"relevant_history"`
 					}
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -123,7 +123,7 @@ func TestAgentSDKSimpleQuerySample(t *testing.T) {
 					t.Error("unexpected decision context")
 				}
 				var hasCall, hasResult bool
-				for _, message := range body.State.Messages {
+				for _, message := range body.State.History {
 					if calls := message["tool_calls"]; len(calls) > 0 {
 						hasCall = bytes.Contains(calls, []byte(`"id":"read1"`))
 						if bytes.Contains(calls, []byte(`"arguments"`)) || len(message["content"]) > 0 {

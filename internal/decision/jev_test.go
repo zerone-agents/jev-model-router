@@ -77,7 +77,7 @@ func TestPairedToolHistory(t *testing.T) {
 	p := DefaultBudget()
 	p.MaxBytes = 2000
 	b, e := BuildState(i, p)
-	if e != nil || bytes.Contains(b, []byte(`"role":"tool"`)) || !bytes.Contains(b, []byte("latest")) || !bytes.Contains(b, []byte("omitted")) {
+	if e != nil || bytes.Contains(b, []byte("result")) || !bytes.Contains(b, []byte("latest")) || !bytes.Contains(b, []byte("omitted")) {
 		t.Fatalf("%s %v", b, e)
 	}
 }
@@ -273,7 +273,7 @@ func TestMinimumTruncationKeepsShortText(t *testing.T) {
 	in := input()
 	long, _ := json.Marshal(strings.Repeat("x", 10000))
 	in.Request.Messages = []routing.Message{{Role: "system", Content: json.RawMessage(`"abc"`)}, {Role: "user", Content: long}}
-	b, err := BuildState(in, BudgetPolicy{MaxBytes: 1373})
+	b, err := BuildState(in, BudgetPolicy{MaxBytes: 1700})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,11 +281,11 @@ func TestMinimumTruncationKeepsShortText(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if string(got.Messages[0].Content) != `"abc"` {
-		t.Fatalf("short text changed: %s", got.Messages[0].Content)
+	if string(got.Constraints[0].Content) != `"abc"` {
+		t.Fatalf("short text changed: %s", got.Constraints[0].Content)
 	}
 	q, _ := json.Marshal(question(in))
-	if len(b)+len(q)+512 > 1373 {
+	if len(b)+len(q)+512 > 1700 {
 		t.Fatal("over budget")
 	}
 }
@@ -303,5 +303,94 @@ func TestMiddleTruncationSerializedSizeIsMonotone(t *testing.T) {
 			}
 			previous = len(encoded)
 		}
+	}
+}
+
+func TestCurrentRequestWithSameComplexHistory(t *testing.T) {
+	for _, test := range []struct{ current, model string }{
+		{"你好", "fast"},
+		{"继续分析刚才那张图", "deep"},
+	} {
+		t.Run(test.current, func(t *testing.T) {
+			in := input()
+			long, _ := json.Marshal(strings.Repeat("Complex engineering background. ", 6000))
+			current, _ := json.Marshal(test.current)
+			in.Request.Messages = []routing.Message{
+				{Role: "system", Content: long},
+				{Role: "user", Content: json.RawMessage(`[{"type":"text","text":"Analyze this architecture diagram"},{"type":"image_url","image_url":{"url":"https://example.invalid/private-image"}}]`)},
+				{Role: "assistant", Content: long},
+				{Role: "user", Content: current},
+			}
+			before, _ := json.Marshal(in.Request)
+			body, err := BuildState(in, DefaultBudget())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(fields["current_request"], current) ||
+				bytes.Contains(fields["current_request"], []byte("image_present")) ||
+				(bytes.Contains(fields["relevant_history"], []byte("image_present")) != (test.model == "deep")) ||
+				(test.model == "fast" && len(fields["system_constraints"]) != 0) ||
+				len(fields["relevant_history"]) > DefaultMaxBytes/10 ||
+				len(fields["system_constraints"]) > DefaultMaxBytes/20 ||
+				bytes.Contains(body, []byte("private-image")) {
+				t.Fatal("incorrect task weighting or image projection")
+			}
+			// A decision service honoring the state contract chooses a lightweight
+			// model for greetings and uses the history for explicit image references.
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ State state }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					w.WriteHeader(400)
+					return
+				}
+				choice := "m0"
+				if len(request.State.Current) == 1 && strings.Contains(string(request.State.Current[0].Content), "那张图") {
+					for _, message := range request.State.History {
+						if bytes.Contains(message.Content, []byte("image_present")) {
+							choice = "m1"
+						}
+					}
+				}
+				json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{"model": map[string]string{"type": "choice", "choice": choice}}})
+			}))
+			defer upstream.Close()
+			result, err := New(upstream.Client(), func(string) ([]byte, error) { return []byte("test-key"), nil }, DefaultBudget()).
+				Choose(context.Background(), routing.DecisionConfig{BaseURL: upstream.URL}, in)
+			if err != nil || result.ModelID != test.model {
+				t.Fatalf("unexpected selection: %+v (%v)", result, err)
+			}
+			after, _ := json.Marshal(in.Request)
+			if !bytes.Equal(before, after) {
+				t.Fatal("generation input mutated")
+			}
+		})
+	}
+}
+
+func TestEmptySystemMessageDoesNotHideConstraint(t *testing.T) {
+	in := input()
+	in.Request.Messages = nil
+	for range 10 {
+		in.Request.Messages = append(in.Request.Messages, routing.Message{Role: "system", Content: json.RawMessage(`""`)})
+	}
+	in.Request.Messages = append(in.Request.Messages,
+		routing.Message{Role: "developer", Content: json.RawMessage(`"Return Python code."`)},
+		routing.Message{Role: "user", Content: json.RawMessage(`"Write a function."`)},
+	)
+	body, err := BuildState(in, BudgetPolicy{MaxBytes: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got state
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Constraints) != 1 || string(got.Constraints[0].Content) != `"Return Python code."` {
+		t.Fatalf("expected the useful constraint: %s", body)
 	}
 }

@@ -64,7 +64,7 @@ The initial implementation uses one Go module. It does not pre-create empty pack
 
 Each initial `auto` request selects independently, without caching or model stickiness. No candidates produces an error; one candidate skips model selection but may still need an automatic effort decision; multiple candidates use native Jev `choice`, strictly validated and mapped to model IDs by the adapter. The implementation neither requires nor generates natural-language reasons. It distinguishes explicit selection, a sole candidate, Jev selection and an estimated-capacity fallback. Probabilities are not converted into explanations. Editable prompts govern preferences; the adapter owns native protocol construction and candidate boundaries.
 
-Model-selection input retains all eligible candidates. Model descriptions have explicit save-time length limits. Fixed instructions, editable preferences and candidates are budgeted first, followed by recent complete conversation groups, with tool calls and results paired and omissions marked. Selection receives no tool definitions. Tool history retains only call IDs, tool names and result associations; arguments, outputs and incidental execution-message text are removed. Generation requests retain the complete original content. Budgets follow the decision backend's native protocol rather than chat-generation output assumptions. Oversized system/developer and latest-query text segments retain their own beginning and end, truncate the middle with [...truncated...], and set content_truncated. A shared text limit is allocated by serialized byte size; short segments remain intact. Multi-candidate `auto` fails only when candidates, requirements and minimum beginning/end structure still exceed the decision budget. Explicit and sole-candidate paths bypass selection input budgeting but still apply generation capacity rules. The separate privacy decision never uses this reduced projection: unsupported or oversized input becomes uncertain without silently truncating it.
+Model-selection input retains all eligible candidates and structured request requirements. Candidate descriptions have save-time length limits. The latest user request has priority over bounded reference history and system excerpts. Selection receives no tool definitions. Tool history retains only call IDs, tool names, and result associations. Arguments, outputs, and incidental execution text are excluded. Generation requests retain the complete original content. Selection fails when fixed metadata and the minimum current request exceed the decision budget. Requests that need no model or effort decision bypass selection budgeting and still apply generation capacity rules. The separate privacy decision evaluates the full supported input and treats unsupported or oversized input as uncertain.
 
 Capacity checks use reliable exact counts when available; otherwise they estimate semantic text, structured content, images and framing separately, add the output reserve once, and disclose the limitations. Preflight checks do not guarantee upstream acceptance. If every eligible auto candidate exceeds capacity only under an inexact estimate, the largest-context model is retained as a fallback. A sole largest model skips model selection but may still need an automatic effort decision; ties go to Jev once. The path is marked context_estimate_fallback. Other capability constraints remain enforced. Explicit models skip local capacity estimates, delegate capacity to the upstream and never switch. An upstream context-limit error fails explicitly without truncating generation input or changing models. This initial estimation policy does not replace future Laya validation of sensitive-input completeness.
 
@@ -200,3 +200,15 @@ System One service contract. Each instance runs one supervised worker, validates
 pinned artifacts before offline loading, and rejects inputs that exceed its
 verified context. The Router uses the same `decision.put` capability and does
 not acquire a Python dependency. GPU access is an explicit Compose override.
+
+Model and effort decisions receive the latest user request in
+`current_request`. The decision instructions use `relevant_history` to
+resolve references or continue a task, and `system_constraints` for
+requirements applicable to the current request. System and developer
+messages are bounded excerpts. The decision service interprets their
+relevance. Recent history and constraint excerpts are capped at 10% and 5%
+of the configured decision byte budget respectively. Oversized text is
+truncated on rune boundaries, and older history may be omitted. Generation
+continues to use its original context.
+Standalone greetings without a continuation omit historical and system
+excerpts from selection. Structured request requirements still apply.
