@@ -28,12 +28,11 @@ func (p Provider) MarshalJSON() ([]byte, error) {
 }
 
 type Provider struct {
-	ChatUnsignedThinking *bool            `json:"chat_unsigned_thinking,omitempty"`
-	ThinkingFormat       string           `json:"thinking_format,omitempty"`
-	Protocol             ProviderProtocol `json:"protocol"`
-	ID                   string           `json:"id"`
-	BaseURL              string           `json:"base_url"`
-	SecretRef            string           `json:"secret_ref"`
+	ThinkingFormat string           `json:"thinking_format,omitempty"`
+	Protocol       ProviderProtocol `json:"protocol"`
+	ID             string           `json:"id"`
+	BaseURL        string           `json:"base_url"`
+	SecretRef      string           `json:"secret_ref"`
 }
 
 // ReasoningCombination declares supported controls. Effort entries drive Auto
@@ -51,15 +50,14 @@ type Capabilities struct {
 	StructuredOutput bool                   `json:"structured_output"`
 }
 type Model struct {
-	ChatUnsignedThinking *bool        `json:"chat_unsigned_thinking,omitempty"`
-	Revision             string       `json:"-"`
-	ID                   string       `json:"id"`
-	ProviderID           string       `json:"provider_id"`
-	UpstreamName         string       `json:"upstream_name"`
-	Description          string       `json:"description"`
-	Location             string       `json:"location"`
-	Enabled              bool         `json:"enabled"`
-	Capabilities         Capabilities `json:"capabilities"`
+	Revision     string       `json:"-"`
+	ID           string       `json:"id"`
+	ProviderID   string       `json:"provider_id"`
+	UpstreamName string       `json:"upstream_name"`
+	Description  string       `json:"description"`
+	Location     string       `json:"location"`
+	Enabled      bool         `json:"enabled"`
+	Capabilities Capabilities `json:"capabilities"`
 }
 type DecisionConfig struct {
 	Location  string `json:"location,omitempty"`

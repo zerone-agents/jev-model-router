@@ -200,3 +200,15 @@ System One service contract. Each instance runs one supervised worker, validates
 pinned artifacts before offline loading, and rejects inputs that exceed its
 verified context. The Router uses the same `decision.put` capability and does
 not acquire a Python dependency. GPU access is an explicit Compose override.
+
+Model and effort decisions receive the latest user request in
+`current_request`. The decision instructions use `relevant_history` to
+resolve references or continue a task, and `system_constraints` for
+requirements applicable to the current request. System and developer
+messages are bounded excerpts. The decision service interprets their
+relevance. Recent history and constraint excerpts are capped at 10% and 5%
+of the configured decision byte budget respectively. Oversized text is
+truncated on rune boundaries, and older history may be omitted. Generation
+continues to use its original context.
+Standalone greetings without a continuation omit historical and system
+excerpts from selection. Structured request requirements still apply.

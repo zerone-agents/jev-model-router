@@ -127,10 +127,6 @@
                 "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:/[^\\x00]+|managed:[a-f0-9]{32})$",
                 "maxLength": 4096
               },
-              "chat_unsigned_thinking": {
-                "type": "boolean",
-                "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
-              },
               "thinking_format": {
                 "type": "string",
                 "enum": ["top_level", "chat_template_kwargs"],
@@ -213,10 +209,6 @@
               "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:/[^\\x00]+|managed:[a-f0-9]{32})$",
               "maxLength": 4096
             },
-            "chat_unsigned_thinking": {
-              "type": "boolean",
-              "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
-            },
             "thinking_format": {
               "type": "string",
               "enum": ["top_level", "chat_template_kwargs"],
@@ -296,10 +288,6 @@
           "writeOnly": true,
           "description": "Write-only credential, at most 16384 UTF-8 bytes. Requires a configured encryption key. Never returned; remote CLI submission requires HTTPS (loopback HTTP allowed)."
         },
-        "chat_unsigned_thinking": {
-          "type": "boolean",
-          "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
-        },
         "thinking_format": {
           "type": "string",
           "enum": ["top_level", "chat_template_kwargs"],
@@ -355,10 +343,6 @@
               "type": "string",
               "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:/[^\\x00]+|managed:[a-f0-9]{32})$",
               "maxLength": 4096
-            },
-            "chat_unsigned_thinking": {
-              "type": "boolean",
-              "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
             },
             "thinking_format": {
               "type": "string",
@@ -538,10 +522,6 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
               },
-              "chat_unsigned_thinking": {
-                "type": "boolean",
-                "description": "Override provider Chat thinking signature compatibility for this model on the official BigModel Anthropic endpoint."
-              },
               "upstream_name": {
                 "type": "string",
                 "minLength": 1,
@@ -699,10 +679,6 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
             },
-            "chat_unsigned_thinking": {
-              "type": "boolean",
-              "description": "Override provider Chat thinking signature compatibility for this model on the official BigModel Anthropic endpoint."
-            },
             "upstream_name": {
               "type": "string",
               "minLength": 1,
@@ -836,10 +812,6 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
         },
-        "chat_unsigned_thinking": {
-          "type": "boolean",
-          "description": "Override provider Chat thinking signature compatibility for this model on the official BigModel Anthropic endpoint."
-        },
         "upstream_name": {
           "type": "string",
           "minLength": 1,
@@ -944,10 +916,6 @@
             "provider_id": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
-            },
-            "chat_unsigned_thinking": {
-              "type": "boolean",
-              "description": "Override provider Chat thinking signature compatibility for this model on the official BigModel Anthropic endpoint."
             },
             "upstream_name": {
               "type": "string",
