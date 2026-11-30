@@ -131,6 +131,11 @@
                 "type": "boolean",
                 "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
               },
+              "thinking_format": {
+                "type": "string",
+                "enum": ["top_level", "chat_template_kwargs"],
+                "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+              },
               "protocol": {
                 "type": "string",
                 "enum": [
@@ -212,6 +217,11 @@
               "type": "boolean",
               "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
             },
+            "thinking_format": {
+              "type": "string",
+              "enum": ["top_level", "chat_template_kwargs"],
+              "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+            },
             "protocol": {
               "type": "string",
               "enum": [
@@ -290,6 +300,11 @@
           "type": "boolean",
           "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
         },
+        "thinking_format": {
+          "type": "string",
+          "enum": ["top_level", "chat_template_kwargs"],
+          "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+        },
         "protocol": {
           "type": "string",
           "enum": [
@@ -344,6 +359,11 @@
             "chat_unsigned_thinking": {
               "type": "boolean",
               "description": "Optional Chat thinking signature compatibility for the official BigModel Anthropic endpoint. Models can override the provider setting."
+            },
+            "thinking_format": {
+              "type": "string",
+              "enum": ["top_level", "chat_template_kwargs"],
+              "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
             },
             "protocol": {
               "type": "string",
@@ -1795,6 +1815,7 @@
             "max"
           ]
         },
+        "enable_thinking": {"type": "boolean", "description": "Alias of chat_template_kwargs.enable_thinking."},
         "chat_template_kwargs": {
           "type": "object",
           "properties": {
