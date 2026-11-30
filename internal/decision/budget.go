@@ -208,14 +208,26 @@ func BuildState(in routing.DecisionInput, p BudgetPolicy) (json.RawMessage, erro
 		retainedGroups++
 	}
 	s.Omitted = greetingHistoryOmitted || retainedGroups < len(groups)-1 || len(history) == 0 && len(groups) > 0 && len(groups[len(groups)-1]) > 1
-	for index, message := range fixed {
-		limit := p.MaxBytes / 20 * (index + 1) / len(fixed)
-		if !appendSection([]decisionMessage{message}, limit, func(v state) []decisionMessage { return v.Constraints }, func(out *state, items []decisionMessage) {
-			out.Constraints = append(append([]decisionMessage(nil), s.Constraints...), items...)
-		}) {
-			s.Truncated = true
-			break
+	constraints := make([]decisionMessage, 0, len(fixed))
+	for _, message := range fixed {
+		var text string
+		if len(message.Content) == 0 || string(message.Content) == "null" ||
+			(json.Unmarshal(message.Content, &text) == nil && strings.TrimSpace(text) == "") {
+			continue
 		}
+		constraints = append(constraints, message)
+	}
+	constraintSection := func(v state) []decisionMessage { return v.Constraints }
+	appendConstraints := func(out *state, items []decisionMessage) {
+		out.Constraints = append(append([]decisionMessage(nil), s.Constraints...), items...)
+	}
+	if len(constraints) != 0 && !appendSection(constraints, p.MaxBytes/20, constraintSection, appendConstraints) {
+		// If even the minimum projection of the whole section does not
+		// fit, keep individually usable excerpts in their original order.
+		for _, message := range constraints {
+			appendSection([]decisionMessage{message}, p.MaxBytes/20, constraintSection, appendConstraints)
+		}
+		s.Truncated = true
 	}
 	return json.Marshal(s)
 }

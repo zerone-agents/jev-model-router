@@ -371,3 +371,26 @@ func TestCurrentRequestWithSameComplexHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptySystemMessageDoesNotHideConstraint(t *testing.T) {
+	in := input()
+	in.Request.Messages = nil
+	for range 10 {
+		in.Request.Messages = append(in.Request.Messages, routing.Message{Role: "system", Content: json.RawMessage(`""`)})
+	}
+	in.Request.Messages = append(in.Request.Messages,
+		routing.Message{Role: "developer", Content: json.RawMessage(`"Return Python code."`)},
+		routing.Message{Role: "user", Content: json.RawMessage(`"Write a function."`)},
+	)
+	body, err := BuildState(in, BudgetPolicy{MaxBytes: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got state
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Constraints) != 1 || string(got.Constraints[0].Content) != `"Return Python code."` {
+		t.Fatalf("expected the useful constraint: %s", body)
+	}
+}
