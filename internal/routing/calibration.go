@@ -3,6 +3,7 @@ package routing
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -17,6 +18,25 @@ type ContextCalibration struct {
 	FactorBPS int64              `json:"factor_bps"`
 	Binding   CalibrationBinding `json:"binding"`
 }
+
+// JSON Schema integers include decimal and exponential spellings. Decode the
+// bounded factor without rejecting mathematically equivalent client payloads.
+func (c *ContextCalibration) UnmarshalJSON(raw []byte) error {
+	var value struct {
+		Factor  json.Number        `json:"factor_bps"`
+		Binding CalibrationBinding `json:"binding"`
+	}
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	factor, err := value.Factor.Float64()
+	if err != nil || factor < 10000 || factor > 40000 || math.Trunc(factor) != factor {
+		return errors.New("invalid calibration factor")
+	}
+	*c = ContextCalibration{FactorBPS: int64(factor), Binding: value.Binding}
+	return nil
+}
+
 type CalibrationBinding struct {
 	ProviderID       string           `json:"provider_id"`
 	UpstreamName     string           `json:"upstream_name"`

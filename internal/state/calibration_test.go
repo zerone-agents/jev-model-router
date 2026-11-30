@@ -163,7 +163,7 @@ func TestCalibrationReplacementAndRemoval(t *testing.T) {
 	}
 }
 func TestCalibrationValidation(t *testing.T) {
-	for _, factor := range []any{9999, 40001, 12500.5, "12500", nil, 10000, 40000} {
+	for _, factor := range []any{9999, 40001, 12500.5, "12500", nil, 10000, 40000, json.Number("12500.0"), json.Number("1.25e4")} {
 		t.Run(fmt.Sprint(factor), func(t *testing.T) {
 			s := open(t)
 			if err := calibrationPut(t, s, "providers.put", map[string]any{"id": "p", "base_url": "https://example.com/v1", "secret_ref": "env:KEY"}); err != nil {
@@ -173,7 +173,7 @@ func TestCalibrationValidation(t *testing.T) {
 			m["context_calibration"].(map[string]any)["factor_bps"] = factor
 			before := snap(t, s)
 			err := calibrationPut(t, s, "models.put", m)
-			valid := factor == 10000 || factor == 40000
+			valid := factor == 10000 || factor == 40000 || factor == json.Number("12500.0") || factor == json.Number("1.25e4")
 			if (err == nil) != valid {
 				t.Fatalf("factor %v: %v", factor, err)
 			}

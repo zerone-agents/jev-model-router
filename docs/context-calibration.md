@@ -45,11 +45,13 @@ Settings write supplies current evidence. See the [machine contract](../contract
 
 ## Evidence and activation gates
 
-Register synthetic calibration and independent holdout sets before collecting
-usage. Include English, Chinese, code and mixed text. Only complete successful
+Register synthetic calibration and independent holdout seed partitions, content
+grammar and sizing rules before collecting usage. Materialize near-window prompt
+lengths using only calibration counts, before reading holdout outcomes. Include English, Chinese, code and mixed text. Only complete successful
 responses with present, positive integer input usage establish a reference count;
 generic upstream errors or missing usage establish none. Keep credentials and
-raw local run artifacts outside Git.
+raw local run artifacts outside Git. The opt-in [collector](../evals/contextcalibration/README.md)
+implements the first synthetic experiment using the production estimator and planner.
 
 Choose and freeze the factor from calibration data alone. Holdout is acceptance,
 not tuning: use at least 30 verified near-limit fitting cases and 30 verified
