@@ -15,6 +15,7 @@ type Planner struct {
 	Estimate          func(Model, Request) (int64, bool, error)
 }
 type Plan struct {
+	CapacityChecks            []CapacityCheck   `json:"capacity_checks,omitempty"`
 	PrivacyOutcome            PrivacyOutcome    `json:"privacy_outcome,omitempty"`
 	PrivacyDecisionUsage      *DecisionUsage    `json:"privacy_decision_usage,omitempty"`
 	EffectiveEffort           string            `json:"effective_effort,omitempty"`
@@ -78,6 +79,10 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	// Freeze all slices before any external decision call.
 	s.Models = append([]Model{}, s.Models...)
 	for i, m := range s.Models {
+		if m.ContextCalibration != nil {
+			value := *m.ContextCalibration
+			s.Models[i].ContextCalibration = &value
+		}
 		s.Models[i].Capabilities.Reasoning = append([]ReasoningCombination(nil), m.Capabilities.Reasoning...)
 		for j, entry := range s.Models[i].Capabilities.Reasoning {
 			if entry.EnableThinking != nil {
@@ -227,6 +232,11 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		if e != nil {
 			return result, e
 		}
+		if value, ok := estimates[m.ID]; ok {
+			diagnostic := capacityCheck(target, value, isExact)
+			units = diagnostic.TotalTokens
+			result.CapacityChecks = append(result.CapacityChecks, diagnostic)
+		}
 		if units > m.Capabilities.ContextLimit {
 			if isExact {
 				exactOverflow = true
@@ -247,6 +257,11 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	if fallback {
 		targets = overflow
 		for _, target := range targets {
+			for i := range result.CapacityChecks {
+				if result.CapacityChecks[i].ModelID == target.Model.ID {
+					result.CapacityChecks[i].Outcome = "heuristic_fallback"
+				}
+			}
 			result.CandidateIDs = append(result.CandidateIDs, target.Model.ID)
 		}
 	}
