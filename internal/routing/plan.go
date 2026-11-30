@@ -223,6 +223,11 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			estimates[m.ID] = value
 		} else if estimate == nil {
 			value, err := EstimateTargetContext(target, r)
+			if prepared {
+				// This API carries a decision-only projection. Without the
+				// source adapter's estimator it cannot establish input coverage.
+				value.CoverageKnown = false
+			}
 			e = err
 			units = value.TotalTokens
 			estimates[m.ID] = value

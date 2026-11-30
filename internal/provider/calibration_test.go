@@ -58,3 +58,24 @@ func TestNativeCalibrationUsesCompleteInputCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectionWithoutFullEstimateCannotActivateCalibration(t *testing.T) {
+	p, err := PrepareMessages([]byte(`{"model":"auto","max_tokens":16,"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := nativeMessagesTarget()
+	target.Model.ID = "n"
+	target.Model.ProviderID = target.Provider.ID
+	target.Model.Enabled = true
+	target.Model.Capabilities.ContextLimit = 100000
+	target.Model.ContextCalibration = &routing.ContextCalibration{FactorBPS: 12500, Binding: target.CalibrationBinding(routing.ContextEstimatorVersion)}
+	plan, err := (&routing.Planner{}).PlanPrepared(context.Background(), routing.Snapshot{Providers: []routing.Provider{target.Provider}, Models: []routing.Model{target.Model}}, p.Projection(), p.Check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := plan.CapacityChecks[0]
+	if d.FactorBPS != 10000 || d.CalibrationSkipReason != "input_outside_calibration_coverage" || !reflect.DeepEqual(d.UncoveredInputs, []string{"unknown_input"}) {
+		t.Fatalf("decision-only projection certified full coverage: %+v", d)
+	}
+}

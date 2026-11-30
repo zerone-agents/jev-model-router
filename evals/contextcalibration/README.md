@@ -39,12 +39,16 @@ window. Every class has eight fitting-intent and eight overflow-intent cases.
 The generator is synthetic; seed separation is not a natural-language benchmark
 or evidence for distributions outside this grammar. A new experiment needs new
 holdout seeds as well as a new directory; this command currently defines only
-this first preregistered experiment.
+this current preregistered experiment (`synthetic_text_v2`, calibration seeds 2000–2015,
+holdout seeds 20000–20063). Version 1 was aborted after a collector schema defect;
+its observations are excluded from version 2.
 
 Live calls request 32 output tokens. Successful `stop` or `length` completions
 with present, positive integer `prompt_tokens` establish input counts. A length
 termination measures processed input, not task quality. No retries or redirects
-are allowed. The collector records failed samples without interpreting provider
+are allowed. Up to four requests run concurrently within each partition. Every
+materialized request is locally schema-validated before the partition starts;
+UTF-8-safe text blocks preserve the entire synthetic input within field limits. The collector records failed samples without interpreting provider
 errors as counts; authentication errors stop collection. Each call has a
 300-second timeout and a 1 MiB response limit.
 

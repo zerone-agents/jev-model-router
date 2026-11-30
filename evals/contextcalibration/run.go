@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
@@ -56,14 +57,33 @@ type report struct {
 }
 
 func request(model, text string) routing.Request {
-	content, _ := json.Marshal(text)
+	// Each block is far below the schema's Unicode-character limit. Preserve
+	// every byte and rune; the production estimator sees this exact wire shape.
+	var blocks []map[string]string
+	for len(text) > 0 {
+		end := min(len(text), 262144)
+		for end < len(text) && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		blocks = append(blocks, map[string]string{"type": "text", "text": text[:end]})
+		text = text[end:]
+	}
+	if len(blocks) == 0 {
+		blocks = append(blocks, map[string]string{"type": "text", "text": ""})
+	}
+	content, _ := json.Marshal(blocks)
 	return routing.Request{Model: model, Messages: []routing.Message{{Role: "user", Content: content}}, Options: map[string]json.RawMessage{"max_completion_tokens": json.RawMessage(`32`)}}
 }
+
 func measure(ctx context.Context, client *http.Client, base, token, model string, s sample) measurement {
 	r := request(model, s.Text)
 	e, _ := routing.EstimateRequestContext(r)
 	hash := sha256.Sum256([]byte(s.Text))
 	out := measurement{ID: s.ID, Class: s.Class, Seed: s.Seed, TextBytes: len(s.Text), SHA256: hex.EncodeToString(hash[:]), BaseInput: e.InputTokens, Reserve: s.Reserve, Outcome: "request_failed"}
+	if model == "auto" || model == "" || routing.ValidateRequest(r) != nil {
+		out.Outcome = "invalid_measurement_request"
+		return out
+	}
 	body, _ := json.Marshal(r)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
@@ -215,29 +235,49 @@ func save(path string, v any) error {
 	return json.NewEncoder(f).Encode(v)
 }
 func collect(client *http.Client, base, token, model, out string, samples []sample) ([]measurement, error) {
+	// Validate the entire materialized partition before any calls from it.
+	if model == "auto" || model == "" {
+		return nil, errors.New("an explicit model is required")
+	}
+	for _, s := range samples {
+		if err := routing.ValidateRequest(request(model, s.Text)); err != nil {
+			return nil, errors.New("generated corpus violates request schema")
+		}
+	}
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	results := make([]measurement, 0, len(samples))
-	for _, s := range samples {
-		m := measure(context.Background(), client, base, token, model, s)
-		if err = json.NewEncoder(f).Encode(m); err != nil {
-			return results, err
+	for start := 0; start < len(samples); start += 4 {
+		batch := samples[start:min(start+4, len(samples))]
+		completed := make(chan measurement, len(batch))
+		for _, s := range batch {
+			go func(s sample) { completed <- measure(ctx, client, base, token, model, s) }(s)
 		}
-		if err = f.Sync(); err != nil {
-			return results, err
+		unauthorized := false
+		for range batch {
+			m := <-completed
+			if err = json.NewEncoder(f).Encode(m); err != nil {
+				return results, err
+			}
+			if err = f.Sync(); err != nil {
+				return results, err
+			}
+			results = append(results, m)
+			fmt.Printf("%s: %s (HTTP %d)\n", m.ID, m.Outcome, m.Status)
+			unauthorized = unauthorized || m.Status == 401 || m.Status == 403
 		}
-		results = append(results, m)
-		fmt.Printf("%s: %s (HTTP %d)\n", s.ID, m.Outcome, m.Status)
-		// An authentication failure cannot produce more useful evidence in this run.
-		if m.Status == 401 || m.Status == 403 {
+		if unauthorized {
 			return results, errors.New("authorization failed; measurements stopped")
 		}
 	}
 	return results, nil
 }
+
 func run() error {
 	base := flag.String("url", "", "Router root URL")
 	model := flag.String("model", "", "Explicit public model ID")
@@ -247,7 +287,7 @@ func run() error {
 	paid := flag.Bool("allow-paid", false, "Confirm authorization for paid synthetic generation")
 	flag.Parse()
 	token := os.Getenv("JEV_ROUTER_INFERENCE_TOKEN")
-	if !*paid || *base == "" || *model == "" || *out == "" || token == "" || *limit < 100000 {
+	if !*paid || *base == "" || (*model == "" || *model == "auto") || *out == "" || token == "" || *limit < 100000 {
 		return errors.New("URL, model, binding, output, inference credential and --allow-paid are required")
 	}
 	if !strings.HasPrefix(*base, "https://") {
@@ -266,7 +306,7 @@ func run() error {
 	}
 	// The corpus partitions, grammar, seeds, sizing rule and reserves are fixed
 	// before any measurements. Sizing uses only calibration usage, never holdout.
-	manifest := map[string]any{"version": "synthetic_text_v1", "binding": binding, "model_id": *model, "context_limit": *limit, "classes": classes, "calibration_count": 16, "calibration_seeds": "1000..1015", "calibration_bytes": []int{64000, 128000, 256000, 512000}, "holdout_count": 64, "holdout_seeds": "10000..10063", "holdout_sizing": "target input 230000 + (index % 8)*1000; bytes from per-class calibration aggregate bytes/input ratio; scaled by context_limit/256000", "fit_reserve": 8192, "overflow_reserve": 40000, "assignment": "alternate groups of four; each group covers all four classes", "factor_rule": "max(10000, ceil(10000 * verified input / base input)) across calibration only", "live_output_cap": 32, "timeout_seconds": 300, "retries": 0}
+	manifest := map[string]any{"version": "synthetic_text_v2", "binding": binding, "model_id": *model, "context_limit": *limit, "classes": classes, "calibration_count": 16, "calibration_seeds": "2000..2015", "calibration_bytes": []int{64000, 128000, 256000, 512000}, "holdout_count": 64, "holdout_seeds": "20000..20063", "holdout_sizing": "target input 230000 + (index % 8)*1000; bytes from per-class calibration aggregate bytes/input ratio; scaled by context_limit/256000", "fit_reserve": 8192, "overflow_reserve": 40000, "assignment": "alternate groups of four; each group covers all four classes", "factor_rule": "max(10000, ceil(10000 * verified input / base input)) across calibration only", "live_output_cap": 32, "timeout_seconds": 300, "retries": 0, "max_concurrent_calls": 4, "text_block_max_bytes": 262144}
 	if err = save(filepath.Join(*out, "manifest.json"), manifest); err != nil {
 		return err
 	}
@@ -275,7 +315,7 @@ func run() error {
 	sizes := []int{64000, 128000, 256000, 512000}
 	for n := 0; n < 16; n++ {
 		class := classes[n%4]
-		seed := uint64(1000 + n)
+		seed := uint64(2000 + n)
 		calibration = append(calibration, sample{ID: fmt.Sprintf("cal-%02d", n), Class: class, Seed: seed, Text: synthetic(class, seed, sizes[n/4])})
 	}
 	measured, err := collect(client, *base, token, *model, filepath.Join(*out, "calibration.jsonl"), calibration)
@@ -306,7 +346,7 @@ func run() error {
 		if n/4%2 == 1 {
 			reserve = 40000
 		}
-		seed := uint64(10000 + n)
+		seed := uint64(20000 + n)
 		holdout = append(holdout, sample{ID: fmt.Sprintf("hold-%02d", n), Class: class, Seed: seed, Text: synthetic(class, seed, size), Reserve: reserve})
 	}
 	results, err := collect(client, *base, token, *model, filepath.Join(*out, "holdout.jsonl"), holdout)
