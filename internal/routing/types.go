@@ -194,6 +194,7 @@ type Usage struct {
 	OutputTokens  int64           `json:"output_tokens"`
 }
 type Error struct {
+	CapacityChecks            []CapacityCheck          `json:"capacity_checks,omitempty"`
 	ChatValidation            *contracts.ChatViolation `json:"chat_validation,omitempty"`
 	Field                     string                   `json:"-"`
 	HealthExclusionsTruncated bool                     `json:"health_exclusions_truncated,omitempty"`
