@@ -88,3 +88,9 @@ including when it is the only candidate or other candidates overflow heuristical
 Largest-window heuristic fallback remains possible when all candidates exceed
 estimated capacity. Report such calls and their outcomes separately; the factor
 is not a hard capacity guarantee. Generation always receives the complete input.
+
+## Recorded acceptance
+
+The [2026-11-30 Step 3.7 Flash experiment](../evals/contextcalibration/2026-11-30-step-3.7-flash.md)
+completed 16 calibration and 64 holdout measurements. The 1.00x frozen factor
+failed the false-exclusion gate (24/32); no production factor was enabled.
