@@ -183,6 +183,13 @@ func mutate(s *routing.Snapshot, c management.Call) (any, error) {
 		found := false
 		for i, x := range s.Providers {
 			if x.ID == p.ID {
+				if x.Endpoint() != p.Endpoint() || x.EffectiveProtocol() != p.EffectiveProtocol() {
+					for j := range s.Models {
+						if s.Models[j].ProviderID == p.ID {
+							s.Models[j].ContextCalibration = nil
+						}
+					}
+				}
 				s.Providers[i] = p
 				found = true
 			}
@@ -194,9 +201,27 @@ func mutate(s *routing.Snapshot, c management.Call) (any, error) {
 	case "models.put":
 		var m routing.Model
 		json.Unmarshal(c.Input, &m)
+		var fields map[string]json.RawMessage
+		json.Unmarshal(c.Input, &fields)
+		_, calibrationProvided := fields["context_calibration"]
+		var provider routing.Provider
+		for _, p := range s.Providers {
+			if p.ID == m.ProviderID {
+				provider = p
+				break
+			}
+		}
+		if m.ContextCalibration != nil {
+			if !m.ContextCalibration.Matches(routing.Target{Model: m, Provider: provider}) || !routing.CurrentContextEstimator(m.ContextCalibration.Binding.EstimatorVersion) {
+				return nil, routing.Fail("invalid_request", "context calibration binding does not match the current target or estimator")
+			}
+		}
 		found := false
 		for i, x := range s.Models {
 			if x.ID == m.ID {
+				if !calibrationProvided && x.ContextCalibration != nil && x.ContextCalibration.Matches(routing.Target{Model: m, Provider: provider}) {
+					m.ContextCalibration = x.ContextCalibration
+				}
 				s.Models[i] = m
 				found = true
 			}

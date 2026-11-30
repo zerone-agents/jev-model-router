@@ -51,15 +51,16 @@ type Capabilities struct {
 	StructuredOutput bool                   `json:"structured_output"`
 }
 type Model struct {
-	ChatUnsignedThinking *bool        `json:"chat_unsigned_thinking,omitempty"`
-	Revision             string       `json:"-"`
-	ID                   string       `json:"id"`
-	ProviderID           string       `json:"provider_id"`
-	UpstreamName         string       `json:"upstream_name"`
-	Description          string       `json:"description"`
-	Location             string       `json:"location"`
-	Enabled              bool         `json:"enabled"`
-	Capabilities         Capabilities `json:"capabilities"`
+	ContextCalibration   *ContextCalibration `json:"context_calibration,omitempty"`
+	ChatUnsignedThinking *bool               `json:"chat_unsigned_thinking,omitempty"`
+	Revision             string              `json:"-"`
+	ID                   string              `json:"id"`
+	ProviderID           string              `json:"provider_id"`
+	UpstreamName         string              `json:"upstream_name"`
+	Description          string              `json:"description"`
+	Location             string              `json:"location"`
+	Enabled              bool                `json:"enabled"`
+	Capabilities         Capabilities        `json:"capabilities"`
 }
 type DecisionConfig struct {
 	Location  string `json:"location,omitempty"`
