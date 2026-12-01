@@ -8,7 +8,7 @@ so clean checkouts build without generating or modifying dependency files.
 contains upstream production Go files, module files and the original license.
 Upstream tests and documentation are omitted. Local regression tests are
 included by the patch. Git whitespace checks exclude the exact upstream snapshot
-and unified patch context; CI formats the four patched Go files separately and
+and unified patch context; CI formats the five patched Go files separately and
 verifies every snapshot byte against the recorded source plus patch.
 
 Build from a Git checkout: module-only downloads omit nested modules. CLI
@@ -17,8 +17,10 @@ Release assets and container images are built from a full Git checkout.
 The correction gives explicit HTTP CONNECT and SOCKS5 requests their own
 context-aware connection acquisition. TCP, proxy negotiation and target TLS
 share an absolute deadline bounded by the request, network timeout and a
-30-second ceiling. Cancellation closes the socket. TLS shutdown aborts the
-underlying connection before returning its concurrency slot, avoiding a blocked
+30-second ceiling. HTTP CONNECT skips up to 10 informational responses before
+a final 2xx response, sharing one cumulative 64 KiB header budget and the original
+deadline. An unexpected 101 upgrade is rejected. Cancellation closes the socket.
+TLS shutdown aborts the underlying connection before returning its concurrency slot, avoiding a blocked
 `close_notify`. Proxy responses become a fixed connection error and never enter
 upstream diagnostics. Existing protocol conversion and response parsing remain
 unchanged.
@@ -40,8 +42,10 @@ Dependency acceptance used loopback mocks: 24 cancellation/timeout cases,
 8 JSON/SSE success controls and 22 TLS, rejection, trickle, streaming and
 concurrency controls, all passing under the race detector. A separate completed
 TLS handshake with deterministic write backpressure reproduced delayed closure
-before the correction and passed afterward. Router protocol, state and Agent
-workflow regressions also passed. These checks do not prove production proxy
+before the correction and passed afterward. CONNECT regressions cover mixed
+informational responses, cumulative header and response-count limits, early
+tunnel bytes, and cancellation after interim responses. Router protocol, state
+and Agent workflow regressions also passed. These checks do not prove production proxy
 availability or Google API connectivity. An isolated Compose acceptance also
 verified Router through the pinned Mihomo image and a local fake outbound node,
 including JSON/SSE and direct-provider availability during proxy outage.

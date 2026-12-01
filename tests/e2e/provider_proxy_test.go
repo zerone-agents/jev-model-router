@@ -50,7 +50,7 @@ func TestAgentProviderProxyLifecycle(t *testing.T) {
 			t.Setenv("PROXY_TEST_MASTER", strings.Repeat("ab", 32))
 			i.cfg.EncryptionKeyRef = "env:PROXY_TEST_MASTER"
 			i.start()
-			p := proxytest.Start(t, proxytest.Options{Protocol: protocol})
+			p := proxytest.Start(t, proxytest.Options{Protocol: protocol, HTTPResponsePrefix: "HTTP/1.1 100 Continue\r\n\r\n"})
 			var out, stderr bytes.Buffer
 			if cli.Run(context.Background(), []string{"schema", "--url", i.server.URL}, nil, &out, &stderr) != 0 {
 				t.Fatal("schema discovery failed", stderr.String())

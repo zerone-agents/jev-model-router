@@ -159,9 +159,24 @@ func (t *proxyContextTransport) dial(ctx context.Context, target string, targetT
 			return nil, proxyDialError(ctx, err)
 		}
 		reader := bufio.NewReader(io.LimitReader(conn, 64<<10))
-		response, readErr := http.ReadResponse(reader, connect)
-		if readErr != nil || response.StatusCode < 200 || response.StatusCode > 299 {
-			return nil, proxyDialError(ctx, readErr)
+		for interim := 0; ; {
+			response, readErr := http.ReadResponse(reader, connect)
+			if readErr != nil {
+				return nil, proxyDialError(ctx, readErr)
+			}
+			// Interim responses share the original deadline and header budget.
+			// CONNECT does not negotiate Upgrade, so 101 is not informational here.
+			if response.StatusCode >= 100 && response.StatusCode < 200 && response.StatusCode != http.StatusSwitchingProtocols {
+				interim++
+				if interim > 10 {
+					return nil, proxyDialError(ctx, nil)
+				}
+				continue
+			}
+			if response.StatusCode < 200 || response.StatusCode > 299 {
+				return nil, proxyDialError(ctx, nil)
+			}
+			break
 		}
 		// Preserve early tunnel bytes without applying the header limit to bodies.
 		if reader.Buffered() > 0 {

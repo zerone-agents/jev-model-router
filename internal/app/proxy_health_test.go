@@ -357,7 +357,7 @@ func (f *proxyHealthHarness) requireState(t *testing.T, id health.TargetID, want
 
 func newHealthProxy(t *testing.T, protocol string, origin *httptest.Server) *proxytest.Proxy {
 	t.Helper()
-	return proxytest.Start(t, proxytest.Options{Protocol: protocol, Dial: func(ctx context.Context, network, authority string) (net.Conn, error) {
+	return proxytest.Start(t, proxytest.Options{Protocol: protocol, HTTPResponsePrefix: "HTTP/1.1 103 Early Hints\r\n\r\n", Dial: func(ctx context.Context, network, authority string) (net.Conn, error) {
 		if authority != "origin.invalid:80" {
 			return nil, fmt.Errorf("unexpected fixture target %q", authority)
 		}

@@ -175,7 +175,7 @@ go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 golangci-lint run ./...
 # Expect no output; use gofmt -w on any files listed
 git ls-files -z '*.go' ':!:third_party/bifrost-core/**' | xargs -0 gofmt -l
-gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test}.go
+gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test,proxy_connect_test}.go
 python3 scripts/verify-bifrost-snapshot.py
 (cd third_party/bifrost-core && go test -race ./providers/utils -count=1)
 go test ./... -count=1

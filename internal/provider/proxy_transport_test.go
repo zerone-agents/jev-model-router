@@ -198,11 +198,22 @@ func TestProviderProxyInterruptedStreams(t *testing.T) {
 
 // RFC 9110 section 9.3.6 establishes the tunnel on every final 2xx response.
 func TestProviderProxyCONNECTSuccessStatuses(t *testing.T) {
-	for _, status := range []int{201, 204, 299} {
+	for _, tc := range []struct {
+		name   string
+		status int
+		prefix string
+	}{
+		{name: "201", status: 201},
+		{name: "204", status: 204},
+		{name: "299", status: 299},
+		{name: "continue", status: 200, prefix: "HTTP/1.1 100 Continue\r\n\r\n"},
+		{name: "multiple_interim", status: 204, prefix: "HTTP/1.1 103 Early Hints\r\nLink: </unused>\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n"},
+		{name: "unknown_interim", status: 200, prefix: "HTTP/1.1 199 Informational\r\n\r\n"},
+	} {
 		for _, wire := range []routing.ProviderProtocol{routing.ProtocolOpenAI, routing.ProtocolAnthropic} {
 			for _, api := range []string{"chat", "messages"} {
 				for _, stream := range []bool{false, true} {
-					t.Run(fmt.Sprintf("%d/%s/%s/stream=%v", status, wire, api, stream), func(t *testing.T) {
+					t.Run(fmt.Sprintf("%s/%s/%s/stream=%v", tc.name, wire, api, stream), func(t *testing.T) {
 						up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							defer r.Body.Close()
 							io.Copy(io.Discard, r.Body)
@@ -223,14 +234,14 @@ func TestProviderProxyCONNECTSuccessStatuses(t *testing.T) {
 							}
 						}))
 						defer up.Close()
-						p := proxytest.Start(t, proxytest.Options{Protocol: "http", HTTPConnectStatus: status})
+						p := proxytest.Start(t, proxytest.Options{Protocol: "http", HTTPConnectStatus: tc.status, HTTPResponsePrefix: tc.prefix})
 						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 						defer cancel()
 						target := proxyTarget(up.URL+"/v1", p.URL())
 						target.Provider.Protocol = wire
 						out, err := invokeProxyPath(ctx, generator(t).(*bifrostGenerator), target, api, stream)
 						if err != nil || out == "" {
-							t.Fatalf("successful CONNECT %d rejected: %v", status, err)
+							t.Fatalf("successful CONNECT %d rejected: %v", tc.status, err)
 						}
 						if len(p.Requests()) != 1 {
 							t.Fatal("CONNECT bypassed")

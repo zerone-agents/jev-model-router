@@ -28,7 +28,7 @@ func TestProxyErrorsAreNotUpstreamDiagnostics(t *testing.T) {
 						var direct atomic.Int32
 						up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { direct.Add(1); fmt.Fprint(w, success) }))
 						defer up.Close()
-						p := proxytest.Start(t, proxytest.Options{Protocol: kind, Mode: proxytest.Reject, RejectBody: `<html>proxy-body-sentinel API_KEY_ECHO_SENTINEL authentication_error insufficient_quota</html>`, RejectHeaders: http.Header{"Retry-After": []string{"3600"}, "X-Request-Id": []string{"proxy-header-sentinel"}}})
+						p := proxytest.Start(t, proxytest.Options{Protocol: kind, Mode: proxytest.Reject, HTTPResponsePrefix: "HTTP/1.1 103 Early Hints\r\nX-Request-Id: interim-header-sentinel\r\n\r\n", RejectBody: `<html>proxy-body-sentinel API_KEY_ECHO_SENTINEL authentication_error insufficient_quota</html>`, RejectHeaders: http.Header{"Retry-After": []string{"3600"}, "X-Request-Id": []string{"proxy-header-sentinel"}}})
 						target := proxyTarget(up.URL, p.URL())
 						target.Provider.Protocol = wire
 						g := generator(t).(*bifrostGenerator)
@@ -56,7 +56,7 @@ func TestProxyErrorsAreNotUpstreamDiagnostics(t *testing.T) {
 							t.Fatal(err)
 						}
 						evidence := string(collector.Evidence())
-						for _, sentinel := range []string{"proxy-body-sentinel", "proxy-header-sentinel", "API_KEY_ECHO_SENTINEL", "authentication_error", "insufficient_quota", "Retry-After"} {
+						for _, sentinel := range []string{"interim-header-sentinel", "proxy-body-sentinel", "proxy-header-sentinel", "API_KEY_ECHO_SENTINEL", "authentication_error", "insufficient_quota", "Retry-After"} {
 							if strings.Contains(evidence+publicError, sentinel) {
 								t.Fatalf("proxy metadata entered failure capture: %s", sentinel)
 							}

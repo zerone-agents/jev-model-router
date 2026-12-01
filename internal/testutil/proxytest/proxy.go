@@ -34,7 +34,10 @@ type Options struct {
 	Protocol string
 	// HTTPConnectStatus overrides the successful CONNECT status; zero means 200.
 	HTTPConnectStatus int
-	Mode              Mode
+	// HTTPResponsePrefix is written before the final HTTP response, or before
+	// waiting in Silent mode. It is ignored by SOCKS5 fixtures.
+	HTTPResponsePrefix string
+	Mode               Mode
 	// Dial receives the original target authority, allowing a test to map a
 	// synthetic hostname to a local listener without doing DNS. It must honor
 	// context cancellation. The default accepts literal loopback addresses only.
@@ -252,6 +255,11 @@ func (p *Proxy) handle(c net.Conn) {
 	mode := p.mode
 	p.notifyLocked()
 	p.mu.Unlock()
+	if p.protocol == "http" && p.opts.HTTPResponsePrefix != "" {
+		if _, err := io.WriteString(c, p.opts.HTTPResponsePrefix); err != nil {
+			return
+		}
+	}
 	switch mode {
 	case Silent:
 		_, _ = io.Copy(io.Discard, r)
