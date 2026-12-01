@@ -1,3 +1,4 @@
 # Bundled dependencies contain meaningful multiline CSS template strings.
 web/dist/** linguist-generated=true
 web/dist/**/*.js whitespace=-blank-at-eol
+third_party/bifrost-core/** linguist-vendored
