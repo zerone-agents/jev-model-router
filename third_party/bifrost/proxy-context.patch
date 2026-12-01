@@ -1,0 +1,719 @@
+--- a/providers/utils/utils.go
++++ b/providers/utils/utils.go
+@@ -577,7 +577,9 @@
+ 	// Every Bifrost client goes through the context-aware transport: it applies
+ 	// the client's timeouts to the header phase only on streamed responses and
+ 	// closes the socket when the request context ends (see roundtripper.go).
+-	client.Transport = NewContextTransport()
++	if _, explicitProxy := client.Transport.(*proxyContextTransport); !explicitProxy {
++		client.Transport = NewContextTransport()
++	}
+ 
+ 	existingDial := client.Dial
+ 	existingDialTimeout := client.DialTimeout
+@@ -672,6 +674,7 @@
+ 	}
+ 
+ 	var dialFunc fasthttp.DialFunc
++	var explicitProxyURL *url.URL
+ 	// Create the appropriate proxy based on type
+ 	switch proxyConfig.Type {
+ 	case schemas.NoProxy:
+@@ -701,6 +704,7 @@
+ 			parsedURL.User = url.UserPassword(proxyUsername, proxyPassword)
+ 			proxyURL = parsedURL.String()
+ 		}
++		explicitProxyURL, _ = url.Parse(proxyURL)
+ 		dialFunc = fasthttpproxy.FasthttpHTTPDialer(proxyURL)
+ 	case schemas.Socks5Proxy:
+ 		if proxyConfig.URL != nil && proxyConfig.URL.IsFromSecret() && proxyConfig.URL.GetValue() == "" {
+@@ -728,6 +732,7 @@
+ 			parsedURL.User = url.UserPassword(proxyUsername, proxyPassword)
+ 			proxyURL = parsedURL.String()
+ 		}
++		explicitProxyURL, _ = url.Parse(proxyURL)
+ 		dialFunc = fasthttpproxy.FasthttpSocksDialer(proxyURL)
+ 	case schemas.EnvProxy:
+ 		// Use environment variables for proxy configuration
+@@ -756,6 +761,14 @@
+ 		} else {
+ 			client.TLSConfig = tlsConfig
+ 		}
++	}
++
++	if proxyConfig.Type == schemas.HTTPProxy || proxyConfig.Type == schemas.Socks5Proxy {
++		capacity := client.MaxConnsPerHost
++		if capacity <= 0 {
++			capacity = fasthttp.DefaultMaxConnsPerHost
++		}
++		client.Transport = &proxyContextTransport{proxy: explicitProxyURL, slots: make(chan struct{}, capacity)}
+ 	}
+ 
+ 	return client
+--- /dev/null
++++ b/providers/utils/proxy_context.go
+@@ -0,0 +1,246 @@
++package utils
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"crypto/tls"
++	"encoding/base64"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"sync"
++	"time"
++
++	"github.com/valyala/fasthttp"
++	xproxy "golang.org/x/net/proxy"
++)
++
++// Explicit proxies use request-owned acquisition: fasthttp's pooled AcquireConn
++// has no context argument. Never change a shared Dial per request. Established
++// HTTP parsing, limits and streamed-body ownership remain in contextTransport.
++// The shared slots retain the connection limit even for long-lived streams.
++type proxyContextTransport struct {
++	proxy *url.URL
++	slots chan struct{}
++}
++
++func (t *proxyContextTransport) RoundTrip(hc *fasthttp.HostClient, req *fasthttp.Request, resp *fasthttp.Response) (retry bool, err error) {
++	ctx := lookupRequestContext(req)
++	if err := ctx.Err(); err != nil {
++		return false, err
++	}
++	select {
++	case t.slots <- struct{}{}:
++	default:
++		if hc.MaxConnWaitTimeout <= 0 {
++			return false, fasthttp.ErrNoFreeConns
++		}
++		timer := time.NewTimer(hc.MaxConnWaitTimeout)
++		defer timer.Stop()
++		select {
++		case t.slots <- struct{}{}:
++		case <-ctx.Done():
++			return false, ctx.Err()
++		case <-timer.C:
++			return false, fasthttp.ErrNoFreeConns
++		}
++	}
++	var once sync.Once
++	release := func() { once.Do(func() { <-t.slots }) }
++	defer func() {
++		if err != nil {
++			release()
++		}
++	}()
++	scoped := &fasthttp.HostClient{
++		Addr: fasthttp.AddMissingPort(hc.Addr, hc.IsTLS),
++		Name: hc.Name, MaxConns: 1, MaxIdemponentCallAttempts: 1,
++		ReadBufferSize: hc.ReadBufferSize, WriteBufferSize: hc.WriteBufferSize,
++		ReadTimeout: hc.ReadTimeout, WriteTimeout: hc.WriteTimeout,
++		MaxResponseBodySize:           hc.MaxResponseBodySize,
++		DisableHeaderNamesNormalizing: hc.DisableHeaderNamesNormalizing,
++		DisablePathNormalizing:        hc.DisablePathNormalizing,
++		NoDefaultUserAgentHeader:      hc.NoDefaultUserAgentHeader,
++		SecureErrorLogMessage:         hc.SecureErrorLogMessage,
++		StreamResponseBody:            hc.StreamResponseBody,
++		MaxIdleConnDuration:           time.Millisecond,
++	}
++	// TLS completes inside Dial. IsTLS stays false to prevent a second handshake.
++	scoped.Dial = func(addr string) (net.Conn, error) {
++		limit := 30 * time.Second
++		for _, timeout := range []time.Duration{hc.ReadTimeout, hc.WriteTimeout} {
++			if timeout > 0 && timeout < limit {
++				limit = timeout
++			}
++		}
++		dialCtx, cancel := context.WithTimeout(ctx, limit)
++		defer cancel()
++		conn, err := t.dial(dialCtx, addr, hc.IsTLS, hc.TLSConfig)
++		if err != nil {
++			return nil, err
++		}
++		return &proxyLeaseConn{Conn: conn, release: release}, nil
++	}
++	closeBefore := req.ConnectionClose()
++	req.SetConnectionClose()
++	defer func() {
++		if !closeBefore {
++			req.Header.ResetConnectionClose()
++		}
++		scoped.CloseIdleConnections()
++	}()
++	// streamBody captures closeConn=true before returning, retaining its lease.
++	return (&contextTransport{}).RoundTrip(scoped, req, resp)
++}
++
++// Preserve the network-error boundary without retaining proxy addresses or
++// response details. Callers must not mistake a CONNECT rejection for an API reply.
++var errProxyTunnel = &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("proxy connection failed")}
++
++func (t *proxyContextTransport) dial(ctx context.Context, target string, targetTLS bool, config *tls.Config) (result net.Conn, err error) {
++	if t.proxy == nil {
++		return nil, errProxyTunnel
++	}
++	var conn net.Conn
++	dialer := &net.Dialer{KeepAlive: 10 * time.Second}
++	switch t.proxy.Scheme {
++	case "http":
++		conn, err = dialer.DialContext(ctx, "tcp", t.proxy.Host)
++	case "socks5", "socks5h":
++		var auth *xproxy.Auth
++		if t.proxy.User != nil {
++			password, _ := t.proxy.User.Password()
++			auth = &xproxy.Auth{User: t.proxy.User.Username(), Password: password}
++		}
++		var proxy xproxy.Dialer
++		proxy, err = xproxy.SOCKS5("tcp", t.proxy.Host, auth, dialer)
++		if err == nil {
++			conn, err = proxy.(xproxy.ContextDialer).DialContext(ctx, "tcp", target)
++		}
++	default:
++		return nil, errProxyTunnel
++	}
++	if err != nil {
++		return nil, proxyDialError(ctx, err)
++	}
++	// The callback captures the original socket, never the mutable wrapper.
++	rawConn := conn
++	closed := make(chan struct{})
++	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close(); close(closed) })
++	defer func() {
++		if !stop() {
++			<-closed
++		}
++		if ctx.Err() != nil {
++			err = ctx.Err()
++		}
++		if err != nil {
++			_ = rawConn.Close()
++			_ = conn.Close()
++			result = nil
++		}
++	}()
++	if deadline, ok := ctx.Deadline(); ok {
++		if err = conn.SetDeadline(deadline); err != nil {
++			return nil, proxyDialError(ctx, err)
++		}
++	}
++	if t.proxy.Scheme == "http" {
++		connect := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: make(http.Header)}
++		if t.proxy.User != nil {
++			password, _ := t.proxy.User.Password()
++			value := t.proxy.User.Username() + ":" + password
++			connect.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(value)))
++		}
++		if err = connect.Write(conn); err != nil {
++			return nil, proxyDialError(ctx, err)
++		}
++		reader := bufio.NewReader(io.LimitReader(conn, 64<<10))
++		for interim := 0; ; {
++			response, readErr := http.ReadResponse(reader, connect)
++			if readErr != nil {
++				return nil, proxyDialError(ctx, readErr)
++			}
++			// Interim responses share the original deadline and header budget.
++			// CONNECT does not negotiate Upgrade, so 101 is not informational here.
++			if response.StatusCode >= 100 && response.StatusCode < 200 && response.StatusCode != http.StatusSwitchingProtocols {
++				interim++
++				if interim > 10 {
++					return nil, proxyDialError(ctx, nil)
++				}
++				continue
++			}
++			if response.StatusCode < 200 || response.StatusCode > 299 {
++				return nil, proxyDialError(ctx, nil)
++			}
++			break
++		}
++		// Preserve early tunnel bytes without applying the header limit to bodies.
++		if reader.Buffered() > 0 {
++			pending, _ := reader.Peek(reader.Buffered())
++			conn = &proxyBufferedConn{Conn: conn, reader: io.MultiReader(bytes.NewReader(bytes.Clone(pending)), conn)}
++		}
++	}
++	if targetTLS {
++		tlsConfig := &tls.Config{}
++		if config != nil {
++			tlsConfig = config.Clone()
++		}
++		if tlsConfig.ServerName == "" {
++			tlsConfig.ServerName, _, err = net.SplitHostPort(target)
++			if err != nil {
++				return nil, errProxyTunnel
++			}
++		}
++		tlsConn := tls.Client(conn, tlsConfig)
++		if err = tlsConn.HandshakeContext(ctx); err != nil {
++			return nil, proxyDialError(ctx, err)
++		}
++		conn = tlsConn
++	}
++	if err = conn.SetDeadline(time.Time{}); err != nil {
++		return nil, proxyDialError(ctx, err)
++	}
++	return conn, nil
++}
++
++func proxyDialError(ctx context.Context, err error) error {
++	if ctx.Err() != nil {
++		return ctx.Err()
++	}
++	var timeout net.Error
++	if errors.As(err, &timeout) && timeout.Timeout() {
++		return context.DeadlineExceeded
++	}
++	return errProxyTunnel
++}
++
++type proxyBufferedConn struct {
++	net.Conn
++	reader io.Reader
++}
++
++func (c *proxyBufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
++
++type proxyLeaseConn struct {
++	net.Conn
++	release func()
++}
++
++func (c *proxyLeaseConn) Close() error {
++	// These tunnels are never pooled. Abort the underlying connection before
++	// TLS shutdown: close_notify can otherwise wait five seconds on a peer that
++	// stopped reading, retaining both the socket and the concurrency slot.
++	var err error
++	if secure, ok := c.Conn.(*tls.Conn); ok {
++		err = secure.NetConn().Close()
++		_ = secure.Close()
++	} else {
++		err = c.Conn.Close()
++	}
++	c.release()
++	return err
++}
+--- /dev/null
++++ b/providers/utils/proxy_config_failure_test.go
+@@ -0,0 +1,37 @@
++package utils
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/maximhq/bifrost/core/schemas"
++	"github.com/valyala/fasthttp"
++)
++
++func TestProxyMissingCAStopsBeforeConnection(t *testing.T) {
++	t.Setenv("BIFROST_PROXY_TEST_MISSING_CA", "")
++	var calls atomic.Int32
++	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		calls.Add(1)
++		w.WriteHeader(http.StatusForbidden)
++	}))
++	defer proxy.Close()
++	client := &fasthttp.Client{ReadTimeout: time.Second, WriteTimeout: time.Second}
++	ConfigureProxy(client, &schemas.ProxyConfig{
++		Type: schemas.HTTPProxy, URL: schemas.NewSecretVar(proxy.URL),
++		CACertPEM: schemas.NewSecretVar("env.BIFROST_PROXY_TEST_MISSING_CA"),
++	}, noopLogger{})
++	ConfigureDialer(client, true)
++	defer client.CloseIdleConnections()
++	var req fasthttp.Request
++	var resp fasthttp.Response
++	req.SetRequestURI("https://origin.invalid/test")
++	err := client.Do(&req, &resp)
++	if err == nil || !strings.Contains(err.Error(), "proxy.ca_cert_pem") || calls.Load() != 0 {
++		t.Fatalf("expected CA configuration failure before connecting; err=%v proxy_calls=%d", err, calls.Load())
++	}
++}
+--- /dev/null
++++ b/providers/utils/proxy_tls_close_test.go
+@@ -0,0 +1,148 @@
++package utils
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"math/big"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// A completed TLS connection must relinquish its proxy capacity promptly even
++// when its peer never reads close_notify. net.Pipe supplies deterministic write
++// backpressure without an external service or a kernel socket-buffer race.
++func TestProxyTLSCloseReleasesLeaseWhenPeerStopsReading(t *testing.T) {
++	certificate, roots := proxyCloseTestCertificate(t)
++	clientRaw, peerRaw := net.Pipe()
++	var closeDone <-chan struct{}
++	t.Cleanup(func() {
++		// Close the raw pipes first: TLS Close itself is the behavior under test
++		// and cannot be relied on to clean up a failed regression promptly.
++		_ = clientRaw.Close()
++		_ = peerRaw.Close()
++		if closeDone != nil {
++			select {
++			case <-closeDone:
++			case <-time.After(time.Second):
++				t.Error("cleanup: TLS close did not exit after raw pipes closed")
++			}
++		}
++	})
++
++	observed := &proxyCloseObservedConn{Conn: clientRaw, writeStarted: make(chan struct{})}
++	clientTLS := tls.Client(observed, &tls.Config{
++		RootCAs: roots, ServerName: "proxy-close.test",
++		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
++	})
++	peerTLS := tls.Server(peerRaw, &tls.Config{
++		Certificates: []tls.Certificate{certificate},
++		MinVersion:   tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
++	})
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	handshakes := make(chan error, 2)
++	go func() { handshakes <- clientTLS.HandshakeContext(ctx) }()
++	go func() { handshakes <- peerTLS.HandshakeContext(ctx) }()
++	for range 2 {
++		select {
++		case err := <-handshakes:
++			if err != nil {
++				t.Fatalf("TLS handshake: %v", err)
++			}
++		case <-ctx.Done():
++			t.Fatal("TLS handshake did not complete before its deadline")
++		}
++	}
++	if !clientTLS.ConnectionState().HandshakeComplete || !peerTLS.ConnectionState().HandshakeComplete {
++		t.Fatal("both TLS endpoints must complete their handshake")
++	}
++	// Neither endpoint performs another read. Any TLS shutdown write is now
++	// guaranteed to block until its deadline or until the raw pipe is closed.
++	observed.observe.Store(true)
++	slots := make(chan struct{}, 1)
++	slots <- struct{}{}
++	released := make(chan struct{})
++	var releaseOnce sync.Once
++	lease := &proxyLeaseConn{Conn: clientTLS, release: func() {
++		releaseOnce.Do(func() { <-slots; close(released) })
++	}}
++	done := make(chan struct{})
++	closeDone = done
++	start := time.Now()
++	go func() {
++		_ = lease.Close()
++		close(done)
++	}()
++
++	timer := time.NewTimer(1200 * time.Millisecond)
++	defer timer.Stop()
++	closeSignal, releaseSignal, writeSignal := (<-chan struct{})(done), (<-chan struct{})(released), (<-chan struct{})(observed.writeStarted)
++	var returned, capacityReleased, shutdownWrite bool
++	for !returned || !capacityReleased {
++		select {
++		case <-closeSignal:
++			returned = true
++			closeSignal = nil
++		case <-releaseSignal:
++			capacityReleased = true
++			releaseSignal = nil
++		case <-writeSignal:
++			shutdownWrite = true
++			writeSignal = nil
++		case <-timer.C:
++			t.Errorf("TLS close exceeded 1.2s: returned=%v capacity_released=%v blocked_shutdown_write=%v occupied_slots=%d elapsed=%s", returned, capacityReleased, shutdownWrite, len(slots), time.Since(start))
++			return
++		}
++	}
++	if len(slots) != 0 {
++		t.Fatal("TLS close returned without releasing proxy capacity")
++	}
++	t.Logf("TLS close and capacity release completed in %s", time.Since(start))
++}
++
++type proxyCloseObservedConn struct {
++	net.Conn
++	observe      atomic.Bool
++	writeStarted chan struct{}
++	writeOnce    sync.Once
++}
++
++func (c *proxyCloseObservedConn) Write(p []byte) (int, error) {
++	if c.observe.Load() {
++		c.writeOnce.Do(func() { close(c.writeStarted) })
++	}
++	return c.Conn.Write(p)
++}
++
++func proxyCloseTestCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1), DNSNames: []string{"proxy-close.test"},
++		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
++		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
++		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++		IsCA:        true, BasicConstraintsValid: true,
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	parsed, err := x509.ParseCertificate(der)
++	if err != nil {
++		t.Fatal(err)
++	}
++	roots := x509.NewCertPool()
++	roots.AddCert(parsed)
++	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
++}
+--- /dev/null
++++ b/providers/utils/proxy_connect_test.go
+@@ -0,0 +1,224 @@
++package utils
++
++import (
++	"bufio"
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++)
++
++func TestProxyCONNECTInformationalResponses(t *testing.T) {
++	const payload = "early tunnel bytes"
++	for _, tc := range []struct {
++		name     string
++		response string
++		wantOK   bool
++	}{
++		{"coalesced", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </test>\r\n\r\nHTTP/1.1 200 Connection Established\r\n\r\n", true},
++		{"unknown informational and non-200 success", "HTTP/1.1 199 Informational\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n", true},
++		{"ten informational responses", strings.Repeat("HTTP/1.1 100 Continue\r\n\r\n", 10) + "HTTP/1.1 200 OK\r\n\r\n", true},
++		{"eleven informational responses", strings.Repeat("HTTP/1.1 100 Continue\r\n\r\n", 11) + "HTTP/1.1 200 OK\r\n\r\n", false},
++		{"switching protocols", "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: other\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", false},
++		{"final rejection", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 12\r\n\r\nprivate-body", false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			proxyCONNECTExchange(t, tc.response, payload, tc.wantOK)
++		})
++	}
++}
++
++func TestProxyCONNECTAggregateHeaderLimit(t *testing.T) {
++	const limit = 64 << 10
++	const payload = "tunnel bytes beyond the header limit"
++	for _, tc := range []struct {
++		name   string
++		size   int
++		wantOK bool
++	}{
++		{"headers and buffered tunnel bytes at limit", limit - len(payload), true},
++		{"headers exactly at limit", limit, true},
++		{"headers one byte over limit", limit + 1, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			// Each response fits separately; their combined size is the limit.
++			interim := proxyCONNECTPaddedResponse("103 Early Hints", limit/2)
++			final := proxyCONNECTPaddedResponse("200 Connection Established", tc.size-len(interim))
++			proxyCONNECTExchange(t, interim+final, payload, tc.wantOK)
++		})
++	}
++}
++
++func TestProxyCONNECTCancellationAfterInformationalResponse(t *testing.T) {
++	for _, mode := range []string{"cancel", "deadline"} {
++		t.Run(mode, func(t *testing.T) {
++			sent := make(chan struct{})
++			transport, peerDone := proxyCONNECTPeer(t, func(conn net.Conn) error {
++				if mode == "deadline" {
++					// Spend part of the original deadline before the interim response.
++					time.Sleep(200 * time.Millisecond)
++				}
++				if _, err := io.WriteString(conn, "HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
++					return err
++				}
++				close(sent)
++				return proxyCONNECTWaitForClose(conn)
++			})
++			ctx, cancel := context.WithCancel(context.Background())
++			wantErr := context.Canceled
++			if mode == "deadline" {
++				cancel()
++				ctx, cancel = context.WithTimeout(context.Background(), 400*time.Millisecond)
++				wantErr = context.DeadlineExceeded
++			}
++			defer cancel()
++			result := make(chan error, 1)
++			go func() {
++				conn, err := transport.dial(ctx, "origin.invalid:80", false, nil)
++				if conn != nil {
++					_ = conn.Close()
++				}
++				result <- err
++			}()
++			select {
++			case <-sent:
++			case <-time.After(time.Second):
++				t.Fatal("proxy did not send informational response")
++			}
++			if mode == "cancel" {
++				cancel()
++			}
++			select {
++			case err := <-result:
++				if !errors.Is(err, wantErr) {
++					t.Fatalf("dial error = %v, want %v", err, wantErr)
++				}
++			case <-time.After(time.Second):
++				t.Fatal("dial did not stop at the original cancellation or deadline")
++			}
++			proxyCONNECTCheckPeer(t, peerDone)
++		})
++	}
++}
++
++func proxyCONNECTExchange(t *testing.T, response, payload string, wantOK bool) {
++	t.Helper()
++	transport, peerDone := proxyCONNECTPeer(t, func(conn net.Conn) error {
++		// One write exercises read-ahead across response and tunnel boundaries.
++		if _, err := io.WriteString(conn, response+payload); err != nil {
++			return err
++		}
++		return proxyCONNECTWaitForClose(conn)
++	})
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	conn, err := transport.dial(ctx, "origin.invalid:80", false, nil)
++	if !wantOK {
++		if conn != nil {
++			_ = conn.Close()
++			t.Fatal("rejected response returned a tunnel")
++		}
++		if !errors.Is(err, errProxyTunnel) {
++			t.Fatalf("dial error = %v, want sanitized proxy failure", err)
++		}
++	} else {
++		if err != nil {
++			t.Fatalf("dial failed: %v", err)
++		}
++		defer conn.Close()
++		if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
++			t.Fatal(err)
++		}
++		got := make([]byte, len(payload))
++		if _, err := io.ReadFull(conn, got); err != nil || string(got) != payload {
++			t.Fatalf("tunnel payload = %q, err = %v; want %q", got, err, payload)
++		}
++		_ = conn.Close()
++	}
++	proxyCONNECTCheckPeer(t, peerDone)
++}
++
++func proxyCONNECTPaddedResponse(status string, size int) string {
++	prefix, suffix := "HTTP/1.1 "+status+"\r\nX-Padding: ", "\r\n\r\n"
++	return prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
++}
++
++func proxyCONNECTPeer(t *testing.T, handle func(net.Conn) error) (*proxyContextTransport, <-chan error) {
++	t.Helper()
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	var mu sync.Mutex
++	var active net.Conn
++	var closing bool
++	done, stopped := make(chan error, 1), make(chan struct{})
++	t.Cleanup(func() {
++		_ = listener.Close()
++		mu.Lock()
++		closing = true
++		if active != nil {
++			_ = active.Close()
++		}
++		mu.Unlock()
++		select {
++		case <-stopped:
++		case <-time.After(time.Second):
++			t.Error("CONNECT peer did not stop during cleanup")
++		}
++	})
++	go func() {
++		defer close(stopped)
++		conn, err := listener.Accept()
++		if err != nil {
++			done <- err
++			return
++		}
++		defer conn.Close()
++		mu.Lock()
++		active = conn
++		if closing {
++			_ = conn.Close()
++		}
++		mu.Unlock()
++		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
++		request, err := http.ReadRequest(bufio.NewReader(conn))
++		if err == nil && (request.Method != http.MethodConnect || request.Host != "origin.invalid:80") {
++			err = fmt.Errorf("unexpected CONNECT request: %s %s", request.Method, request.Host)
++		}
++		if err == nil {
++			err = handle(conn)
++		}
++		done <- err
++	}()
++	return &proxyContextTransport{proxy: &url.URL{Scheme: "http", Host: listener.Addr().String()}}, done
++}
++
++func proxyCONNECTWaitForClose(conn net.Conn) error {
++	var b [1]byte
++	n, err := conn.Read(b[:])
++	if n == 0 && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
++		return nil
++	}
++	return fmt.Errorf("peer connection was not closed cleanly: bytes=%d err=%v", n, err)
++}
++
++func proxyCONNECTCheckPeer(t *testing.T, done <-chan error) {
++	t.Helper()
++	select {
++	case err := <-done:
++		if err != nil {
++			t.Fatalf("CONNECT peer: %v", err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("proxy connection was not released")
++	}
++}

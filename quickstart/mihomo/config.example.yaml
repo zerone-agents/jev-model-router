@@ -1,0 +1,28 @@
+# Copy to config.yaml and edit privately. This example rejects all traffic.
+# Keep the listener inside the Compose network; publish no host ports.
+mixed-port: 7890
+allow-lan: true
+bind-address: "0.0.0.0"
+mode: rule
+log-level: warning
+ipv6: false
+# No external-controller, TUN, or automatic geo-data downloads are required.
+
+# Add your subscription privately, then enable this provider and replace the
+# OUTBOUND group's `proxies: [REJECT]` with `use: [private-subscription]`.
+# A subscription must contain Mihomo-compatible proxy definitions.
+# proxy-providers:
+#   private-subscription:
+#     type: http
+#     url: "https://subscription.example.invalid/REPLACE_LOCALLY"
+#     path: ./providers/private-subscription.yaml
+#     interval: 3600
+#     health-check:
+#       enable: false
+
+proxy-groups:
+  - name: OUTBOUND
+    type: select
+    proxies: [REJECT]
+rules:
+  - MATCH,OUTBOUND

@@ -9,6 +9,7 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM golang:1.27.0-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY third_party/bifrost-core/go.mod third_party/bifrost-core/go.sum ./third_party/bifrost-core/
 RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist ./web/dist

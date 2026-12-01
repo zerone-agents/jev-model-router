@@ -62,6 +62,36 @@ Prompt lengths consistently use JSON Schema maxLength Unicode character counts, 
 
 Inline-key writes use a master-key-derived HMAC digest for idempotency. SQL, receipts and configuration snapshots store no plaintext. Missing or undecryptable keys return generic `config_missing`, without plaintext fallback. Provider rotation does not change credential revisions captured by in-flight requests. Historical ciphertext remains; deletion is neither physical erasure nor emergency revocation. The CLI rejects inline keys over non-loopback HTTP and does not follow redirects. Operators configure HTTPS reverse proxies.
 
+## Provider proxy configuration
+
+`providers.put` accepts nullable `proxy_url`. Create plus omission means direct;
+replacement plus omission preserves the stored value; explicit `null` clears it.
+Get/list/new write results return the canonical URL or null. Pre-upgrade
+idempotency receipts may omit the field until expiry. Retry the original payload,
+not a canonicalized readback: equivalent URLs and null/omission remain distinct
+idempotency inputs. Proxy changes and inline key rotation commit atomically.
+
+Supported forms are `http://host:port` and `socks5://host:port`, at most 4096
+Unicode characters, with an explicit port in 1–65535. Bracket IPv6 literals.
+Scheme/DNS host case and port spelling normalize; a root slash is removed.
+Empty strings, userinfo, query/fragment, other paths, whitespace/control
+characters and environment substitutions fail with generic `invalid_request`.
+Proxy authentication and HTTPS proxy URLs are not supported.
+
+Every generation and `models.test` path uses the provider transport. The API
+endpoint stays unchanged; destination DNS is delegated to the proxy. A proxy
+failure never retries that target directly. It can affect observed health and
+trigger the existing Auto fallback to a different eligible target. Explicit
+selection and probes do not switch models. Decision configuration has no proxy
+field. Generation ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`.
+
+Proxy edits isolate cached clients and health observations for new snapshots,
+while existing requests retain their old snapshot. They preserve context
+calibration; endpoint/protocol edits still invalidate it. Saving configuration
+performs no connectivity test and does not change model enablement. Use the
+[Agent configuration workflow](../docs/configuration.md#provider-egress-proxy)
+to verify readback, probes and actual JSON/SSE separately.
+
 ## Dashboard session authentication
 
 `schemas/session.json` defines authentication endpoints, lifetime, capacity, cookies and browser-origin requirements, published under `call.protocol.session`. Authentication endpoints are not configuration capabilities and consume neither versions nor idempotency keys. The CLI retains Settings Bearer authentication. Ordinary management accepts Cookie only when Authorization is absent; a valid cookie cannot override an invalid Bearer. Inference APIs require inference credentials. Chat and models retain Bearer; `/v1/messages` also accepts `x-api-key`, with both credentials required to be valid and share an identity/role if supplied together. Cookies grant no inference permission on these /v1 endpoints; Playground is the explicit exception below.

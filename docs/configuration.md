@@ -71,6 +71,74 @@ Quickstart uses `env:JEV_ROUTER_ENCRYPTION_KEY`; generate the value once with `o
 
 Key revisions are retained so captured request snapshots and successful idempotent receipts remain valid. Deleting a provider does not erase historical ciphertext or revoke upstream keys; revoke at the supplier for emergency response. Credential history garbage collection is deferred. Encryption protects a database-only leak, not a compromised running server with access to the master key. Keep TLS termination and proxy request-body logging configured accordingly. Neither requests nor keys belong in logs.
 
+## Provider egress proxy
+
+Use an explicit per-provider `proxy_url` when a generation API needs a different
+network exit. The [management contract](../contracts/README.md#provider-proxy-configuration)
+defines supported URL syntax and update semantics. API URLs and model names stay
+unchanged. HTTP proxies use CONNECT for both HTTP and HTTPS destinations; SOCKS5
+passes the destination hostname to the proxy. TLS verifies the destination as
+usual. The proxy itself must be trusted and reachable from the Router container.
+
+This capability requires a Router release whose runtime `providers.put` schema
+contains `proxy_url`. Check the deployed schema before writing; an unreleased
+checkout or a `latest` tag alone is not evidence of server support. Until that
+release is available, use the Quickstart's source-build override.
+
+Follow the existing [remote CLI setup](cli-installation.md#manage-a-remote-instance).
+For a provider already configured as `google`, this example uses jq to retain
+its complete writable resource and opaque credential reference. Only the
+`resource` belongs in a replacement; keep the read envelope out of the write.
+
+```sh
+umask 077
+jev-router schema providers.put
+jev-router call providers.get --id google > provider-read.json
+jq '.data.resource + {proxy_url: "http://mihomo:7890"}' provider-read.json > provider-update.json
+version=$(jq -r '.data.version' provider-read.json)
+jev-router call providers.put --json - --expected-version "$version" \
+  --idempotency-key google-proxy-1 < provider-update.json
+jev-router call providers.get --id google
+jev-router call providers.list --json - <<'JSON'
+{}
+JSON
+```
+
+Verify the full readback, including credential reference and unchanged endpoint,
+protocol and compatibility fields. Omission preserves an existing proxy; set
+`proxy_url: null` to remove it. A new provider with no field is direct. API key
+rotation uses the same encrypted managed mode and version/idempotency rules.
+On an uncertain write outcome, retry identical bytes with the same key. On a
+configuration conflict, read again and prepare a deliberate new operation.
+Remove the local metadata files after verification.
+
+Create the model disabled using `models.put`, or preserve an existing model's
+enablement. Discover `models.test` and probe its public model ID:
+
+```sh
+jev-router schema models.test
+jev-router call models.test --id google-test
+```
+
+Check both top-level `ok` and `data.ok`. This probe is paid when the real upstream
+charges for generation; it neither enables the model nor proves all capabilities.
+With authorization, enable it and run explicit JSON and SSE through the intended
+[Chat or Messages API](../README.md#call-the-inference-api). Require a normal
+terminal event and inspect records; a successful save or `route.inspect` alone
+does not prove generation connectivity. Test the declared capabilities separately.
+
+Proxy outages produce transport failures. The configured target never falls
+back to direct access. Existing Auto fallback may make a separate attempt on
+another eligible model using that model's own provider transport. Explicit
+requests and probes stay on their selected target. Unrelated direct providers
+remain usable. Generation proxy policy is independent of process proxy
+environment variables; decision calls are outside this per-provider setting.
+
+For a same-network proxy container, use the optional
+[Mihomo Compose deployment](../quickstart/README.md#optional-provider-egress-with-mihomo).
+Mihomo subscription management is external to Router; configure private URLs and
+node credentials locally. Router stores only the proxy address.
+
 ## Dashboard sessions
 
 The dashboard exchanges the Settings credential for a host-only HttpOnly, SameSite=Strict cookie scoped to `/admin/`. Sessions expire exactly 7 days after login, without renewal. Refresh/reopen and server restarts with the same Settings credential and origin preserve valid sessions. CLI continues to use Bearer authentication. No browser authentication material is written to Web Storage.

@@ -14,3 +14,7 @@
 /quickstart/.env
 /quickstart/.env.*
 !/quickstart/.env.example
+
+# Private proxy subscriptions and node credentials.
+/quickstart/mihomo/*
+!/quickstart/mihomo/config.example.yaml

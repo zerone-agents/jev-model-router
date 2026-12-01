@@ -1,0 +1,16 @@
+# Optional explicit egress proxy. Router providers opt in through proxy_url.
+services:
+  mihomo:
+    image: metacubex/mihomo:v1.19.34@sha256:4c2495d705f152897a58eac410350f243835fd01ce2fe44949a571faa824d532
+    restart: unless-stopped
+    command: ["-d", "/root/.config/mihomo", "-f", "/etc/mihomo/config.yaml"]
+    volumes:
+      - type: bind
+        source: ./mihomo/config.yaml
+        target: /etc/mihomo/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - mihomo_data:/root/.config/mihomo
+volumes:
+  mihomo_data:
