@@ -181,11 +181,27 @@ Keep subscriptions, downloaded node files and credentials private. Git ignores
 private files under `mihomo/`; the image build excludes `quickstart/` entirely.
 The agent should guide this step with placeholders; the operator enters secrets.
 
+Select the Compose file set for this shell. For a published Router release with
+proxy support:
+
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml config --quiet
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml run --rm mihomo -t -d /root/.config/mihomo -f /etc/mihomo/config.yaml
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml up -d
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml ps
+export COMPOSE_FILE=docker-compose.yml:docker-compose.mihomo.yml
+```
+
+For a source build, including before the capability is released, use this value
+instead so every operation keeps the local Router image:
+
+```sh
+export COMPOSE_FILE=docker-compose.yml:docker-compose.mihomo.yml:docker-compose.build.yml
+```
+
+Then validate and start using the selected file set:
+
+```sh
+docker compose config --quiet
+docker compose run --rm mihomo -t -d /root/.config/mihomo -f /etc/mihomo/config.yaml
+docker compose up -d --build
+docker compose ps
 ```
 
 The override pins the official Mihomo image by version and digest, joins the
@@ -206,7 +222,9 @@ configured; the decision service is unchanged. A failed proxy never triggers a
 direct retry of that target. Explicit null removes the provider proxy; omitting
 the field on replacement preserves it.
 
-Use both Compose files for subsequent pull, up, logs and stop operations. Editing
+Keep the selected `COMPOSE_FILE` for subsequent operations, setting it again in
+a new shell. Published-image upgrades use `docker compose pull` and
+`docker compose up -d`; source upgrades use `docker compose up -d --build`. Editing
 private Mihomo configuration requires recreating or restarting only `mihomo`;
 changing a provider's proxy through CLI/API requires no Router restart. Preserve
 `mihomo_data` as private state, separate from `router_data`. Stopping Mihomo leaves

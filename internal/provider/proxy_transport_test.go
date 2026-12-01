@@ -195,3 +195,52 @@ func TestProviderProxyInterruptedStreams(t *testing.T) {
 		}
 	}
 }
+
+// RFC 9110 section 9.3.6 establishes the tunnel on every final 2xx response.
+func TestProviderProxyCONNECTSuccessStatuses(t *testing.T) {
+	for _, status := range []int{201, 204, 299} {
+		for _, wire := range []routing.ProviderProtocol{routing.ProtocolOpenAI, routing.ProtocolAnthropic} {
+			for _, api := range []string{"chat", "messages"} {
+				for _, stream := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%d/%s/%s/stream=%v", status, wire, api, stream), func(t *testing.T) {
+						up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							defer r.Body.Close()
+							io.Copy(io.Discard, r.Body)
+							if stream {
+								w.Header().Set("Content-Type", "text/event-stream")
+								if wire == routing.ProtocolAnthropic {
+									fmt.Fprint(w, nativeStart()+nativeText()+nativeEnd())
+								} else {
+									fmt.Fprint(w, proxyChatFirst+proxyChatEnd)
+								}
+							} else {
+								w.Header().Set("Content-Type", "application/json")
+								if wire == routing.ProtocolAnthropic {
+									fmt.Fprint(w, proxyNativeSuccess)
+								} else {
+									fmt.Fprint(w, success)
+								}
+							}
+						}))
+						defer up.Close()
+						p := proxytest.Start(t, proxytest.Options{Protocol: "http", HTTPConnectStatus: status})
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						target := proxyTarget(up.URL+"/v1", p.URL())
+						target.Provider.Protocol = wire
+						out, err := invokeProxyPath(ctx, generator(t).(*bifrostGenerator), target, api, stream)
+						if err != nil || out == "" {
+							t.Fatalf("successful CONNECT %d rejected: %v", status, err)
+						}
+						if len(p.Requests()) != 1 {
+							t.Fatal("CONNECT bypassed")
+						}
+						if err := p.WaitForClosedConnections(ctx, 1); err != nil {
+							t.Fatal(err)
+						}
+					})
+				}
+			}
+		}
+	}
+}

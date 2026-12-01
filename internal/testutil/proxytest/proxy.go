@@ -32,7 +32,9 @@ const (
 type Options struct {
 	// Protocol is "http" (CONNECT) or "socks5" (unauthenticated CONNECT).
 	Protocol string
-	Mode     Mode
+	// HTTPConnectStatus overrides the successful CONNECT status; zero means 200.
+	HTTPConnectStatus int
+	Mode              Mode
 	// Dial receives the original target authority, allowing a test to map a
 	// synthetic hostname to a local listener without doing DNS. It must honor
 	// context cancellation. The default accepts literal loopback addresses only.
@@ -81,6 +83,12 @@ func Start(t testing.TB, opts Options) *Proxy {
 	t.Helper()
 	if opts.Protocol != "http" && opts.Protocol != "socks5" {
 		t.Fatalf("proxytest: unsupported protocol %q", opts.Protocol)
+	}
+	if opts.HTTPConnectStatus == 0 {
+		opts.HTTPConnectStatus = http.StatusOK
+	}
+	if opts.HTTPConnectStatus < 200 || opts.HTTPConnectStatus > 299 {
+		t.Fatalf("proxytest: invalid successful CONNECT status %d", opts.HTTPConnectStatus)
 	}
 	if opts.Mode == "" {
 		opts.Mode = Tunnel
@@ -346,7 +354,7 @@ func (p *Proxy) reject(c net.Conn) {
 
 func (p *Proxy) success() []byte {
 	if p.protocol == "http" {
-		return []byte("HTTP/1.1 200 Connection Established\r\n\r\n")
+		return []byte(fmt.Sprintf("HTTP/1.1 %d Connection Established\r\n\r\n", p.opts.HTTPConnectStatus))
 	}
 	return []byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}
 }

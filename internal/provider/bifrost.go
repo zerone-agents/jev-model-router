@@ -43,7 +43,12 @@ func (g *bifrostGenerator) acquire(t routing.Target) (*bifrost.Bifrost, func(), 
 		return nil, nil, "", routing.Fail("config_missing", "provider credential unavailable")
 	}
 	baseURL := t.Provider.Endpoint()
-	encodedIdentity, _ := json.Marshal([]string{string(t.Provider.EffectiveProtocol()), baseURL, "v1:timeout300:concurrency8:retries0", proxy, string(key)})
+	// External credential references can resolve to arbitrary bytes. Encode the
+	// credential as bytes, preserving distinctions JSON strings would replace.
+	encodedIdentity, _ := json.Marshal(struct {
+		Transport  [4]string
+		Credential []byte
+	}{[4]string{string(t.Provider.EffectiveProtocol()), baseURL, "v1:timeout300:concurrency8:retries0", proxy}, key})
 	identity := sha256.Sum256(encodedIdentity)
 	g.mu.Lock()
 	defer g.mu.Unlock()

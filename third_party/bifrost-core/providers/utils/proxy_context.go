@@ -160,7 +160,7 @@ func (t *proxyContextTransport) dial(ctx context.Context, target string, targetT
 		}
 		reader := bufio.NewReader(io.LimitReader(conn, 64<<10))
 		response, readErr := http.ReadResponse(reader, connect)
-		if readErr != nil || response.StatusCode != http.StatusOK {
+		if readErr != nil || response.StatusCode < 200 || response.StatusCode > 299 {
 			return nil, proxyDialError(ctx, readErr)
 		}
 		// Preserve early tunnel bytes without applying the header limit to bodies.

@@ -131,3 +131,37 @@ func TestProviderProxyConfig(t *testing.T) {
 		t.Fatal("invalid proxy initialized SDK")
 	}
 }
+
+func TestProviderProxyCachePreservesCredentialBytes(t *testing.T) {
+	for _, proxy := range []string{"", "http://proxy.invalid:7890"} {
+		t.Run(proxy, func(t *testing.T) {
+			g := generator(t).(*bifrostGenerator)
+			key := []byte{0xe9}
+			g.resolve = func(string) ([]byte, error) { return key, nil }
+			target := proxyTarget("http://origin.invalid/v1", proxy)
+			first, release, _, err := g.acquire(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			key = []byte{0xc9}
+			second, release, _, err := g.acquire(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if first == second {
+				t.Fatal("distinct external credential bytes reused the old SDK client")
+			}
+			key = []byte{0xe9}
+			reused, release, _, err := g.acquire(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if reused != first {
+				t.Fatal("identical credential bytes did not reuse their own client")
+			}
+		})
+	}
+}

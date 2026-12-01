@@ -159,11 +159,25 @@ cp mihomo/config.example.yaml mihomo/config.yaml
 订阅、下载的节点文件及凭证应保密；Git 忽略 `mihomo/` 下的私有文件，镜像构建也排除
 整个 `quickstart/`。Agent 提供占位说明，由用户自行在本地填写订阅秘密。
 
+在当前 Shell 选择 Compose 文件集合。使用已支持代理功能的发布镜像时：
+
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml config --quiet
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml run --rm mihomo -t -d /root/.config/mihomo -f /etc/mihomo/config.yaml
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml up -d
-docker compose -f docker-compose.yml -f docker-compose.mihomo.yml ps
+export COMPOSE_FILE=docker-compose.yml:docker-compose.mihomo.yml
+```
+
+如果从源码构建（包括功能尚未发布时），则改用以下值，使所有后续操作保留本地镜像：
+
+```sh
+export COMPOSE_FILE=docker-compose.yml:docker-compose.mihomo.yml:docker-compose.build.yml
+```
+
+随后使用选定的文件集合检查并启动：
+
+```sh
+docker compose config --quiet
+docker compose run --rm mihomo -t -d /root/.config/mihomo -f /etc/mihomo/config.yaml
+docker compose up -d --build
+docker compose ps
 ```
 
 覆盖文件固定官方 Mihomo 镜像版本与 digest，复用 Compose 网络；配置只读挂载，另有
@@ -177,7 +191,9 @@ Mihomo。网络内其他容器可访问 `mihomo:7890`。启动成功不代表订
 其他供应商默认直连，决策服务不受此字段影响。代理失败时不会直接重试同一目标；
 显式 `null` 可清除代理，替换时省略字段则保留原值。
 
-后续 pull、up、logs、stop 操作都带上这两个 Compose 文件。修改 Mihomo 私有配置后
+后续操作继续使用选定的 `COMPOSE_FILE`，打开新 Shell 时重新设置。发布镜像通过
+`docker compose pull` 和 `docker compose up -d` 升级；源码通过
+`docker compose up -d --build` 重建升级。修改 Mihomo 私有配置后
 只需重建或重启 `mihomo`；通过 CLI/API 修改供应商代理不需重启 Router。
 `mihomo_data` 与 `router_data` 分开持久化，也需保密。停止 Mihomo 不会阻止 Router
 管理及其他直连供应商工作。
