@@ -21,7 +21,8 @@ func ValidateSnapshot(s Snapshot) error {
 	models := map[string]bool{}
 	for _, p := range s.Providers {
 		b, _ := json.Marshal(p)
-		if contracts.Validate("providers.put", b) != nil || providers[p.ID] || !validURL(p.BaseURL) {
+		_, proxyErr := p.CanonicalProxyURL()
+		if contracts.Validate("providers.put", b) != nil || providers[p.ID] || !validURL(p.BaseURL) || proxyErr != nil {
 			return Fail("invalid_request", "invalid or duplicate provider")
 		}
 		providers[p.ID] = true

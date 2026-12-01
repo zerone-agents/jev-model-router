@@ -28,6 +28,7 @@ func (p Provider) MarshalJSON() ([]byte, error) {
 }
 
 type Provider struct {
+	ProxyURL             *string          `json:"proxy_url"`
 	ChatUnsignedThinking *bool            `json:"chat_unsigned_thinking,omitempty"`
 	ThinkingFormat       string           `json:"thinking_format,omitempty"`
 	Protocol             ProviderProtocol `json:"protocol"`

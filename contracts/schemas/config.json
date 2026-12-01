@@ -32,6 +32,16 @@
         ],
         "default": "openai",
         "description": "Upstream wire protocol. Omission in replacement writes selects openai."
+      },
+      "proxy_url": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 4096,
+        "pattern": "^([Hh][Tt][Tt][Pp]|[Ss][Oo][Cc][Kk][Ss]5)://[^\\s/?#@%$\\\\{}]+:[0-9]+/?$",
+        "description": "Explicit generation proxy: http://host:port or socks5://host:port (1-65535), with remote destination DNS. Omitted on create means direct; omitted on replacement preserves; null clears. Reads return a canonical URL or null. No authentication, environment substitution, query, fragment or non-root path. Saving does not connect. Used for generation and health probes; failures never retry the same target directly."
       }
     },
     "required": [
@@ -283,6 +293,16 @@
         ],
         "default": "openai",
         "description": "Upstream wire protocol. Omission in replacement writes selects openai."
+      },
+      "proxy_url": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 4096,
+        "pattern": "^([Hh][Tt][Tt][Pp]|[Ss][Oo][Cc][Kk][Ss]5)://[^\\s/?#@%$\\\\{}]+:[0-9]+/?$",
+        "description": "Explicit generation proxy: http://host:port or socks5://host:port (1-65535), with remote destination DNS. Omitted on create means direct; omitted on replacement preserves; null clears. Reads return a canonical URL or null. No authentication, environment substitution, query, fragment or non-root path. Saving does not connect. Used for generation and health probes; failures never retry the same target directly."
       }
     },
     "required": [
