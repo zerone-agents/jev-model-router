@@ -7,7 +7,9 @@ so clean checkouts build without generating or modifying dependency files.
 `proxy-context.patch` records every local source and test change. The snapshot
 contains upstream production Go files, module files and the original license.
 Upstream tests and documentation are omitted. Local regression tests are
-included by the patch.
+included by the patch. Git whitespace checks exclude the exact upstream snapshot
+and unified patch context; CI formats the four patched Go files separately and
+verifies every snapshot byte against the recorded source plus patch.
 
 Build from a Git checkout: module-only downloads omit nested modules. CLI
 Release assets and container images are built from a full Git checkout.
