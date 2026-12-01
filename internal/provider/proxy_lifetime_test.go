@@ -332,7 +332,7 @@ func invokeProxyLifetimeSDK(client *bifrost.Bifrost, ctx *schemas.BifrostContext
 			if chunk.BifrostError != nil {
 				observation.failed.Store(true)
 			} else if (chunk.BifrostChatResponse != nil && len(chunk.BifrostChatResponse.Choices) > 0) ||
-				(chunk.BifrostPassthroughResponse != nil && len(chunk.BifrostPassthroughResponse.Body) > 0) {
+				(chunk.BifrostPassthroughResponse != nil && len(chunk.Body) > 0) {
 				first.Do(func() { close(observation.firstEvent) })
 			}
 		}

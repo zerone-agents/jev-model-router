@@ -40,7 +40,9 @@ concurrency controls, all passing under the race detector. A separate completed
 TLS handshake with deterministic write backpressure reproduced delayed closure
 before the correction and passed afterward. Router protocol, state and Agent
 workflow regressions also passed. These checks do not prove production proxy
-availability or Google API connectivity.
+availability or Google API connectivity. An isolated Compose acceptance also
+verified Router through the pinned Mihomo image and a local fake outbound node,
+including JSON/SSE and direct-provider availability during proxy outage.
 
 To update, select an immutable upstream module version, regenerate the snapshot
 and patch, and rerun the same transport and Router regressions. Remove the local

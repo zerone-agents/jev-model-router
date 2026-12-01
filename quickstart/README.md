@@ -155,3 +155,59 @@ configuration. Each has a separate Compose file, image and model volume. See the
 [local decision service guide](../services/decision_common/README.md) for explicit
 weight provisioning, CPU/GPU settings, service aliases and CLI setup. Set `D3_VARIANT` to select a D3 size; `nano` is the default. Check the
 availability of a released image before using it, or use the build override.
+
+## Optional provider egress with Mihomo
+
+Use a separate proxy container when a generation provider, such as Google, needs
+an alternative network exit. Install a Router release whose live
+`jev-router schema providers.put` includes `proxy_url`; use the source-build
+override above until such a release is published. Check the deployed schema even
+when using `latest`.
+
+From `quickstart/`, create the private configuration:
+
+```sh
+umask 077
+cp mihomo/config.example.yaml mihomo/config.yaml
+```
+
+Edit `mihomo/config.yaml` locally. The example rejects every request. Enable its
+private subscription provider, replace the placeholder URL, and change the
+OUTBOUND group from `proxies: [REJECT]` to `use: [private-subscription]` to select
+from your own nodes. Choose a usable node/order in the private configuration;
+keep the MATCH rule on OUTBOUND and omit DIRECT fallbacks. A subscription must
+contain [Mihomo-compatible proxy definitions](https://wiki.metacubex.one/en/config/proxy-providers/).
+Keep subscriptions, downloaded node files and credentials private. Git ignores
+private files under `mihomo/`; the image build excludes `quickstart/` entirely.
+The agent should guide this step with placeholders; the operator enters secrets.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml run --rm mihomo -t -d /root/.config/mihomo -f /etc/mihomo/config.yaml
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml ps
+```
+
+The override pins the official Mihomo image by version and digest, joins the
+existing Compose network, and mounts configuration read-only plus a writable
+cache volume. It publishes no proxy/controller ports, grants no TUN privileges,
+and adds no Router startup dependency. Its
+[mixed listener](https://wiki.metacubex.one/en/config/inbound/port/) is available
+only to containers on that network at `mihomo:7890`. Container startup does not
+prove subscription or Google connectivity. Avoid sharing logs containing private
+subscription URLs or rendered Compose output.
+
+Use the [CLI workflow](../docs/configuration.md#provider-egress-proxy) to set
+`proxy_url: "http://mihomo:7890"` on the selected generation provider, read it
+back, test a disabled model, and then validate real JSON/SSE when authorized.
+SOCKS5 is also supported with `socks5://mihomo:7890`. Leave the provider's actual
+API base URL and managed API key unchanged. Other providers remain direct unless
+configured; the decision service is unchanged. A failed proxy never triggers a
+direct retry of that target. Explicit null removes the provider proxy; omitting
+the field on replacement preserves it.
+
+Use both Compose files for subsequent pull, up, logs and stop operations. Editing
+private Mihomo configuration requires recreating or restarting only `mihomo`;
+changing a provider's proxy through CLI/API requires no Router restart. Preserve
+`mihomo_data` as private state, separate from `router_data`. Stopping Mihomo leaves
+Router management and unrelated direct providers available.

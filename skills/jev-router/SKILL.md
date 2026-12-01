@@ -1,6 +1,6 @@
 ---
 name: jev-router
-description: Deploy, configure and inspect Jev Model Router. Use for Docker Compose setup, providers, model cards, routing preferences, connection tests, or automatic and explicit model selection.
+description: Deploy, configure and inspect Jev Model Router. Use for Docker Compose setup, providers, model cards, routing preferences, connection tests, provider proxies, or automatic and explicit model selection.
 license: Apache-2.0
 metadata:
   protocols:
@@ -42,6 +42,35 @@ Prefer encrypted managed `api_key` configuration for both `providers.put` (LLM p
 Supply exactly one of `api_key` or `secret_ref` over HTTPS (loopback HTTP permits local development and SSH tunnels). Use the version/idempotency workflow for writes and rotation. Responses return an opaque managed reference, never the plaintext key. Preserve the reference on metadata-only replacements. Provider references belong to their original provider; decision references belong to the decision backend. Never exchange references between those owners.
 
 Read back the saved configuration. For LLM providers, inspect masked status and explicitly run `models.test`. For the decision backend, use `route.inspect` with multiple eligible candidates to exercise model selection; privacy-enabled inspection also invokes classification. Saving alone does not test connectivity. Immutable encrypted revisions preserve credentials for in-flight requests. Deletion is not emergency revocation. Master-key rotation requires a separate migration; see [deployment and recovery](../../docs/configuration.md#managed-provider-credentials).
+
+## Configure provider egress
+
+When a generation provider needs a proxy, read the
+[provider egress workflow](../../docs/configuration.md#provider-egress-proxy)
+and, for Compose, the [optional Mihomo setup](../../quickstart/README.md#optional-provider-egress-with-mihomo).
+Ask the operator to configure subscription URLs and node credentials locally in
+the private proxy configuration; keep those secrets out of chat and Router inputs.
+The managed API-key rules above continue to apply.
+
+1. Discover the deployed `providers.put` schema and require `proxy_url` support.
+   Read the provider and current version. Preserve the complete resource and
+   opaque credential reference; strip read-envelope metadata from the write.
+2. Set an explicit `http://host:port` or `socks5://host:port` reachable from Router.
+   In Compose, use `http://mihomo:7890`, keeping the provider API URL unchanged.
+   Omission preserves an existing value; explicit null restores direct access.
+3. Apply with expected version and idempotency key. Read back the full resource
+   and compare proxy, endpoint, protocol, compatibility settings and credential
+   reference. Saving must not be reported as a connectivity test.
+4. With permission to call the upstream, run `models.test` on a disabled model
+   or preserve the enablement of an existing model. Require both success flags.
+   Enable only when authorized, then verify real JSON and SSE through the desired
+   public protocol, including the terminal event. Record the observed outcome.
+
+Generation ignores process proxy environment variables. Probes use the same
+configured proxy; decision calls are unchanged. Failed targets never retry
+through direct access, though Auto can choose another eligible model as a
+separate attempt. Proxy changes preserve calibration and isolate new client and
+health identities; in-flight requests continue with their original snapshot.
 
 ## Routing boundaries
 

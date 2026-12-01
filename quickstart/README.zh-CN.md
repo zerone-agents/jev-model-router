@@ -137,3 +137,47 @@ docker compose -f docker-compose.yml -f docker-compose.laya.yml -f docker-compos
 ## 可选：Decider 与 D3 本地决策
 
 Decider 2B 和 D3 使用独立服务、镜像和模型卷，通过现有 Router 决策配置接入。通过 `D3_VARIANT` 选择模型尺寸，默认为 `nano`。权重预置、CPU/GPU 配置、服务别名和 CLI 操作见[本地决策服务说明](../services/decision_common/README.md)。使用预发布镜像前请确认镜像可用，也可使用构建覆盖文件。
+
+## 可选：通过 Mihomo 配置供应商出口
+
+当 Google 等生成模型供应商需要其他网络出口时，使用独立代理容器。先通过线上
+`jev-router schema providers.put` 确认支持 `proxy_url`；包含该功能的版本发布前，
+使用上方源码构建覆盖文件。即使使用 `latest`，也要以实际运行的 schema 为准。
+
+在 `quickstart/` 中创建私有配置：
+
+```sh
+umask 077
+cp mihomo/config.example.yaml mihomo/config.yaml
+```
+
+在本地编辑 `mihomo/config.yaml`。示例默认拒绝所有请求；启用注释中的订阅供应商，
+替换订阅 URL，并将 OUTBOUND 组的 `proxies: [REJECT]` 改为
+`use: [private-subscription]`，从自己的节点中选择。请在私有配置中安排可用节点及顺序，
+保留 MATCH 指向 OUTBOUND，不添加 DIRECT 兜底。订阅必须提供
+[Mihomo 兼容节点](https://wiki.metacubex.one/config/proxy-providers/)。
+订阅、下载的节点文件及凭证应保密；Git 忽略 `mihomo/` 下的私有文件，镜像构建也排除
+整个 `quickstart/`。Agent 提供占位说明，由用户自行在本地填写订阅秘密。
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml run --rm mihomo -t -d /root/.config/mihomo -f /etc/mihomo/config.yaml
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.mihomo.yml ps
+```
+
+覆盖文件固定官方 Mihomo 镜像版本与 digest，复用 Compose 网络；配置只读挂载，另有
+可写缓存卷。不开放宿主机代理或控制端口，不启用 TUN 权限，也不让 Router 启动依赖
+Mihomo。网络内其他容器可访问 `mihomo:7890`。启动成功不代表订阅或 Google 连通；
+不要分享包含私有订阅 URL 的日志或带凭证的 Compose 渲染输出。
+
+按 [CLI 操作流程](../docs/configuration.md#provider-egress-proxy)，为目标生成供应商配置
+`proxy_url: "http://mihomo:7890"`，回读后测试禁用模型，再经授权执行实际 JSON/SSE
+验收。也支持 `socks5://mihomo:7890`。供应商真实 API 地址和托管 API Key 保持原值。
+其他供应商默认直连，决策服务不受此字段影响。代理失败时不会直接重试同一目标；
+显式 `null` 可清除代理，替换时省略字段则保留原值。
+
+后续 pull、up、logs、stop 操作都带上这两个 Compose 文件。修改 Mihomo 私有配置后
+只需重建或重启 `mihomo`；通过 CLI/API 修改供应商代理不需重启 Router。
+`mihomo_data` 与 `router_data` 分开持久化，也需保密。停止 Mihomo 不会阻止 Router
+管理及其他直连供应商工作。

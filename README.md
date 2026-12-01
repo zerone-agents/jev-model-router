@@ -1,6 +1,6 @@
 # Jev Model Router
 
-English | [简体中文](README.zh-CN.md)
+English | [Chinese](README.zh-CN.md)
 
 A lightweight, open-source model router for AI agents. Keep your OpenAI Chat Completions or Anthropic Messages client, choose a model explicitly, or use `auto` for automatic model selection on each request.
 
@@ -168,13 +168,16 @@ flowchart TD
 
 ## Development checks
 
-CI runs tests and lint in parallel. Lint uses a pinned version of golangci-lint with govet, staticcheck, and unused enabled, and requires all Go files to follow gofmt formatting.
+CI runs tests and lint in parallel. Lint uses a pinned version of golangci-lint with govet, staticcheck, and unused enabled, and checks gofmt for product code and locally patched dependency files. The unchanged Bifrost source snapshot is kept byte-identical to upstream; see [dependency maintenance](third_party/bifrost/README.md).
 
 ```sh
 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 golangci-lint run ./...
 # Expect no output; use gofmt -w on any files listed
-git ls-files -z '*.go' | xargs -0 gofmt -l
+git ls-files -z '*.go' ':!:third_party/bifrost-core/**' | xargs -0 gofmt -l
+gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test}.go
+python3 scripts/verify-bifrost-snapshot.py
+(cd third_party/bifrost-core && go test -race ./providers/utils -count=1)
 go test ./... -count=1
 go test -race ./... -count=1
 go vet ./...

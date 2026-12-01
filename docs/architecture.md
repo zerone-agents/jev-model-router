@@ -50,7 +50,7 @@ web/                     Simple management UI
 docs/adr/                Local architecture decisions (Git-ignored)
 ```
 
-The initial implementation uses one Go module. It does not pre-create empty packages, generic interfaces or multiple modules. SDK and storage dependencies are pinned in go.mod/go.sum; see compatibility.md for the verified compatibility scope.
+The product uses one Go module. A repository-local Bifrost dependency snapshot has its own upstream module metadata; its exact patch and provenance are verified by `scripts/verify-bifrost-snapshot.py`. See [dependency maintenance](../third_party/bifrost/README.md) and compatibility.md for the verified scope.
 
 ## Core boundaries
 
@@ -87,6 +87,30 @@ Multiple OpenAI-compatible and native Anthropic providers/models can be configur
 Verified endpoint combinations forward HTTPS image URLs or inline content. The gateway does not fetch remote images, download on behalf of endpoints or re-encode content. Unsupported combinations fail explicitly. Image URLs and inline content enter neither Jev nor routing records; decisions receive only text and image-capability requirements.
 
 Decision, first-generation-event and stream-idle timeouts are configured separately. Ongoing valid output does not trigger the idle timeout; client cancellation propagates immediately. Eligible generation-stage timeouts before semantic output may trigger one Auto reselection. Shared request-budget exhaustion never triggers reselection or changes target health. Started streams end with an error rather than pretending success. Thresholds are established through implementation and validation, not unmeasured service promises.
+
+### Provider egress proxies
+
+`Provider.proxy_url` selects an explicit HTTP CONNECT or SOCKS5 transport for all
+Chat, Messages, Playground and health-probe generation paths. Decision calls keep
+their existing transport. SDK proxy types stay inside `provider`; URL validation
+is shared by configuration writes and target preparation. Destination hostnames
+are passed to the proxy, while TLS still verifies the destination certificate.
+Generation providers do not infer proxy policy from environment variables.
+
+State resolves omitted/null proxy fields before credential preparation, inside
+the existing atomic configuration transaction. Client-cache and health identities
+include the canonical proxy. Direct health identities retain their previous form.
+Proxy/key edits affect new snapshots; in-flight requests keep their original
+transport, credential and health identity. Proxy-only edits preserve calibration.
+
+The pinned Bifrost correction carries request cancellation through TCP, proxy
+handshake and destination TLS acquisition. Each explicit proxy request owns its
+connection until body completion/close; proxy connections are deliberately not
+pooled. Direct connections retain existing pooling. The shared connection limit
+is released when the socket closes, including failed handshakes. Proxy negotiation
+errors are generic transport failures, with no proxy response body, headers or
+synthetic upstream HTTP status in diagnostics. Auto may select another eligible
+model as a separate attempt; the failed target never retries directly.
 
 ### Management and state
 
