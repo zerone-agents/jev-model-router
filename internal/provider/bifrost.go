@@ -34,12 +34,17 @@ func New(resolve func(string) ([]byte, error)) (routing.Generator, error) {
 	return &bifrostGenerator{resolve: resolve, clients: map[[32]byte]*clientEntry{}}, nil
 }
 func (g *bifrostGenerator) acquire(t routing.Target) (*bifrost.Bifrost, func(), string, error) {
+	proxy, e := t.Provider.CanonicalProxyURL()
+	if e != nil {
+		return nil, nil, "", e
+	}
 	key, e := g.credential(t)
 	if e != nil {
 		return nil, nil, "", routing.Fail("config_missing", "provider credential unavailable")
 	}
 	baseURL := t.Provider.Endpoint()
-	identity := sha256.Sum256(append([]byte(string(t.Provider.EffectiveProtocol())+"\x00"+baseURL+"\x00v1:timeout300:concurrency8:retries0\x00"), key...))
+	encodedIdentity, _ := json.Marshal([]string{string(t.Provider.EffectiveProtocol()), baseURL, "v1:timeout300:concurrency8:retries0", proxy, string(key)})
+	identity := sha256.Sum256(encodedIdentity)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
@@ -62,7 +67,7 @@ func (g *bifrostGenerator) acquire(t routing.Target) (*bifrost.Bifrost, func(), 
 			delete(g.clients, victim)
 			oldest.client.Shutdown()
 		}
-		c, e := bifrost.Init(context.Background(), schemas.BifrostConfig{Account: fixedAccount{url: baseURL, key: string(key), protocol: t.Provider.EffectiveProtocol()}, Logger: quietLogger{}, InitialPoolSize: 8})
+		c, e := bifrost.Init(context.Background(), schemas.BifrostConfig{Account: fixedAccount{url: baseURL, key: string(key), proxy: proxy, protocol: t.Provider.EffectiveProtocol()}, Logger: quietLogger{}, InitialPoolSize: 8})
 		if e != nil {
 			return nil, nil, "", routing.Fail("upstream_error", "generation initialization failed")
 		}
@@ -317,8 +322,8 @@ func safeError(ctx context.Context) error {
 }
 
 type fixedAccount struct {
-	url, key string
-	protocol routing.ProviderProtocol
+	url, key, proxy string
+	protocol        routing.ProviderProtocol
 }
 
 func (a fixedAccount) provider() schemas.ModelProvider {
@@ -335,12 +340,20 @@ func (a fixedAccount) GetKeysForProvider(context.Context, schemas.ModelProvider)
 	return []schemas.Key{{ID: "selected", Value: *schemas.NewSecretVar(a.key), Models: schemas.WhiteList{"*"}, Weight: 1}}, nil
 }
 func (a fixedAccount) GetConfigForProvider(schemas.ModelProvider) (*schemas.ProviderConfig, error) {
+	var p routing.Provider
+	if a.proxy != "" {
+		p.ProxyURL = &a.proxy
+	}
+	proxy, err := proxyConfig(p)
+	if err != nil {
+		return nil, err
+	}
 	// Provider BaseURL is the API prefix for either protocol.
 	path := "/chat/completions"
 	if a.protocol == routing.ProtocolAnthropic {
 		path = "/messages"
 	}
-	return &schemas.ProviderConfig{CustomProviderConfig: &schemas.CustomProviderConfig{
+	return &schemas.ProviderConfig{ProxyConfig: proxy, CustomProviderConfig: &schemas.CustomProviderConfig{
 		BaseProviderType: a.provider(),
 		RequestPathOverrides: map[schemas.RequestType]string{
 			schemas.ChatCompletionRequest:       path,
