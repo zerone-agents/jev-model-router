@@ -9,6 +9,9 @@ contains upstream production Go files, module files and the original license.
 Upstream tests and documentation are omitted. Local regression tests are
 included by the patch.
 
+Build from a Git checkout: module-only downloads omit nested modules. CLI
+Release assets and container images are built from a full Git checkout.
+
 The correction gives explicit HTTP CONNECT and SOCKS5 requests their own
 context-aware connection acquisition. TCP, proxy negotiation and target TLS
 share an absolute deadline bounded by the request, network timeout and a

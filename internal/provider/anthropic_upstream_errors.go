@@ -39,6 +39,9 @@ func anthropicUpstreamError(ctx context.Context, fail *schemas.BifrostError) err
 	if ctx.Err() != nil {
 		return nativeError(499)
 	}
+	if sdkNetworkFailure(fail) {
+		return routing.TemporaryUpstream(safeError(ctx))
+	}
 	status := 502
 	if fail != nil && fail.StatusCode != nil {
 		status = *fail.StatusCode

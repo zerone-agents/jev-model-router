@@ -18,9 +18,8 @@ jobs:
         run: |
           files=$(git ls-files -z '*.go' ':!:third_party/bifrost-core/**' | xargs -0 gofmt -l)
           patched=$(gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test}.go)
-          files="$files$patched"
-          if [ -n "$files" ]; then
-            printf '%s\n' "$files"
+          if [ -n "$files" ] || [ -n "$patched" ]; then
+            printf '%s\n' "$files" "$patched"
             exit 1
           fi
       - uses: golangci/golangci-lint-action@v9

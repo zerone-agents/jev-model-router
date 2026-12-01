@@ -96,7 +96,9 @@ func (t *proxyContextTransport) RoundTrip(hc *fasthttp.HostClient, req *fasthttp
 	return (&contextTransport{}).RoundTrip(scoped, req, resp)
 }
 
-var errProxyTunnel = errors.New("proxy connection failed")
+// Preserve the network-error boundary without retaining proxy addresses or
+// response details. Callers must not mistake a CONNECT rejection for an API reply.
+var errProxyTunnel = &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("proxy connection failed")}
 
 func (t *proxyContextTransport) dial(ctx context.Context, target string, targetTLS bool, config *tls.Config) (result net.Conn, err error) {
 	if t.proxy == nil {

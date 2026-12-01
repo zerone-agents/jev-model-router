@@ -273,11 +273,8 @@ func providerError(ctx context.Context, fail *schemas.BifrostError) error {
 			}
 		}
 	}
-	if ctx.Err() == nil && fail != nil && fail.Error != nil {
-		var network net.Error
-		if errors.As(fail.Error.Error, &network) || errors.Is(fail.Error.Error, io.ErrUnexpectedEOF) {
-			return routing.TemporaryUpstream(safeError(ctx))
-		}
+	if ctx.Err() == nil && sdkNetworkFailure(fail) {
+		return routing.TemporaryUpstream(safeError(ctx))
 	}
 	if ctx.Err() != nil || fail == nil || fail.IsBifrostError || fail.Error == nil {
 		return safeError(ctx)
@@ -309,6 +306,14 @@ func providerError(ctx context.Context, fail *schemas.BifrostError) error {
 		}
 	}
 	return &routing.UpstreamError{Status: status, Body: body, ReportedCode: reported, Details: details, RetryAfter: retryAfter(ctx)}
+}
+
+func sdkNetworkFailure(fail *schemas.BifrostError) bool {
+	if fail == nil || fail.Error == nil {
+		return false
+	}
+	var network net.Error
+	return errors.As(fail.Error.Error, &network) || errors.Is(fail.Error.Error, io.ErrUnexpectedEOF)
 }
 
 func safeError(ctx context.Context) error {
@@ -446,6 +451,9 @@ func recordSDKRequest(record func(int, string, []byte, string), value any) {
 
 func recordSDKFailure(record func(int, string, []byte, string), fail *schemas.BifrostError) {
 	recordSDKRequest(record, fail.ExtraFields.RawRequest)
+	if sdkNetworkFailure(fail) {
+		return // No upstream HTTP response exists for a transport failure.
+	}
 	if fail.StatusCode != nil {
 		record(*fail.StatusCode, "application/json", sdkBody(fail.ExtraFields.RawResponse), "complete")
 	}
