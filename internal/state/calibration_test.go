@@ -55,6 +55,12 @@ func TestCalibrationPersistenceAndBinding(t *testing.T) {
 	if original == nil {
 		t.Fatal("calibration lost on save")
 	}
+	for _, proxy := range []any{"http://mihomo:7890", "socks5://other:1080", nil} {
+		must(calibrationPut(t, s, "providers.put", map[string]any{"id": "p", "base_url": "https://example.com/v1", "secret_ref": "env:KEY", "proxy_url": proxy}))
+		if !reflect.DeepEqual(original, calibrationRead(t, s, "a")["context_calibration"]) {
+			t.Fatal("proxy-only edit invalidated calibration")
+		}
+	}
 	delete(m, "context_calibration")
 	m["description"] = "changed"
 	must(calibrationPut(t, s, "models.put", m))

@@ -134,7 +134,11 @@ func (s *Store) Apply(ctx context.Context, principal string, c management.Call, 
 	if e = contracts.Validate(c.CapabilityID, c.Input); e != nil {
 		return management.Result{}, routing.Fail("invalid_request", "input does not match capability schema")
 	}
-	prepared, e := s.prepareCredential(ctx, tx, c)
+	prepared, e := prepareProviderProxy(c, current)
+	if e != nil {
+		return management.Result{}, e
+	}
+	prepared, e = s.prepareCredential(ctx, tx, prepared)
 	if e != nil {
 		return management.Result{}, e
 	}
