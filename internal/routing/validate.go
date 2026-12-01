@@ -31,6 +31,13 @@ func ValidateSnapshot(s Snapshot) error {
 		if contracts.Validate("models.put", b) != nil || models[m.ID] || !providers[m.ProviderID] {
 			return Fail("invalid_request", "invalid model, reserved ID, or missing provider")
 		}
+		if m.ContextCalibration != nil {
+			for _, p := range s.Providers {
+				if p.ID == m.ProviderID && !m.ContextCalibration.Matches(Target{Model: m, Provider: p}) {
+					return Fail("invalid_request", "context calibration binding does not match model provider")
+				}
+			}
+		}
 		models[m.ID] = true
 	}
 	if s.Decision != (DecisionConfig{}) {

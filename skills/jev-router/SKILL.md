@@ -86,6 +86,23 @@ Discover `records.list` for paginated routing records. Use `offset` and `limit` 
 
 Inspect exposes optional `context_estimate` with semantic_bytes_v1 component accounting, separate input and output reserve, and total. This is heuristic (`context_exact=false`), independent of Jev decision bytes. For OpenAI upstreams, unspecified output reserves 4096 locally without injecting a limit; native Anthropic targets send and reserve 65536. If every otherwise eligible auto candidate exceeds capacity only by inexact estimation, `context_estimate_fallback` retains all candidates with the largest context window: one is selected directly, while multiple ties go through one Jev decision; the path remains context_estimate_fallback. Capability checks remain enforced; explicit models skip local context estimation/admission entirely and never switch; capacity is delegated to the upstream. Explicit inspect omits context_estimate and leaves context_exact=false (not counted). Generation requests remain complete and upstream errors do not trigger retries.
 
+### Calibrate model capacity
+
+For near-limit Auto capacity errors, read [context calibration](../../docs/context-calibration.md)
+before measuring or changing a factor. Discover `models.put`, `providers.get` and
+`route.inspect`; only write calibration after the independent holdout gates pass.
+Use the versioned CLI write/readback workflow, matching the actual provider,
+upstream model, endpoint, protocol and estimator. Preserve evidence on unrelated
+edits; use `context_calibration: null` for deliberate removal.
+
+Inspect `capacity_checks` for admitted and excluded candidates. Compare base and
+adjusted input separately from output reserve; read the calibration skip reason
+and uncovered input categories. Treat `heuristic_fallback` separately from ordinary
+admission. It can still invoke an estimated-overflow model. Exact counts and
+explicit selection are unchanged; tools, images, structured output and unclassified
+components use the whole-request base estimate. Confirm both inspection and a
+real inference request; a configuration readback alone does not prove calibration.
+
 ## Native Anthropic upstreams
 
 Discover and preserve `Provider.protocol` on replacements: `openai` is the default; `anthropic` selects native Messages upstream for OpenAI Chat and Messages clients. Use an API-prefix base_url such as `https://api.anthropic.com/v1`; the adapter adds `/messages`. Read the derived endpoint with providers.get, and test connectivity before enabling a model. For OpenAI Chat clients, omitted max_tokens/max_completion_tokens becomes 65536 on native targets, including routing capacity reservation.

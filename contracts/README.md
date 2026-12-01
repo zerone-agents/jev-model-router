@@ -90,6 +90,46 @@ Optional `route.inspect.context_estimate` returns semantic_bytes_v1 components a
 
 Explicit-model route.inspect skips context estimation, omits context_estimate and sets context_exact=false to mean uncounted. It still validates request format, enabled state and capabilities.
 
+## Context calibration
+
+`models.put` accepts optional `context_calibration` with integer `factor_bps`
+(10000–40000) and an evidence `binding`. Read `providers.get` and `models.get`
+first. Bind the provider ID, upstream name, provider API prefix without trailing
+slashes, effective protocol, estimator version and `text_only` coverage.
+`semantic_bytes_v1` describes Chat input; `native_messages_bytes_v1` describes
+native Messages input. Evidence for one estimator does not activate the other.
+Only explicitly write a factor after the independent acceptance gates in
+[context calibration](../docs/context-calibration.md) pass.
+
+Omitting calibration on a model replacement preserves existing evidence only
+when its target binding is unchanged; `null` clears it. Explicitly supplied stale
+bindings or retired estimator versions fail without a version increment. Changing
+a model's provider/upstream clears omitted calibration. Provider endpoint or
+protocol edits clear all affected models in the same versioned transaction.
+Credential rotation, descriptions and other unrelated edits preserve it.
+Previously persisted estimator versions remain readable but inactive; reactivation
+requires a write with evidence for the current estimator.
+
+`route.inspect.capacity_checks` explains every candidate that reached capacity
+screening, including excluded candidates. It shows base/adjusted input, output
+reserve, total, configured/applied factor and outcome. The selected
+`context_estimate` remains the base estimate. Output reserve is added once, after
+ceil-rounded, saturated integer scaling of heuristic input. Exact counts and
+explicit selection bypass calibration; explicit inspection omits capacity checks.
+`no_candidates` management errors also include available capacity checks.
+
+Images, tool definitions, historical calls/results, tool choice and structured
+output bypass calibration for the entire request. Inspection reports
+`input_outside_calibration_coverage` and `uncovered_inputs`. Native cache or opaque
+thinking and unclassified input also use the base estimate. Pure text, text blocks,
+and code/JSON pasted as text are covered. Both inference and inspection use the
+same planner; generation input remains complete.
+
+An `excluded` outcome with `context_limit_exceeded` means ordinary admission
+failed. `heuristic_fallback` keeps that reason: when all eligible candidates
+exceed only heuristic capacity, the largest window remains callable. This is not
+a hard capacity guarantee. Exact overflow cannot be reinstated by that fallback.
+
 ## Anthropic Messages inference contract
 
 `schemas/messages.json` defines POST /v1/messages input; provider performs shared validation and target checks. Native Anthropic targets retain thinking budgets, signatures/redacted content, tool-result is_error, cache, sampling and metadata. OpenAI candidates reject combinations that cannot be preserved. max_tokens is required, from 16 to 10000000; enabled budget_tokens must be at least 1024 and below max_tokens. Native bodies change only model, while complete requests are estimated separately; decision projections omit sensitive native content. The version is fixed to 2023-06-01 and beta is rejected. See the [native Messages contract](../docs/compatibility.md#native-messages-clients-with-native-anthropic-upstream-51).

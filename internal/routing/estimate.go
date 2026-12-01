@@ -10,14 +10,18 @@ import (
 // Text uses UTF-8 bytes/4; schemas use compact JSON bytes and tool arguments
 // use decoded argument-string bytes. Images and framing are separate reserves.
 type ContextEstimate struct {
-	Method          string `json:"method"`
-	TextBytes       int64  `json:"text_bytes"`
-	StructuredBytes int64  `json:"structured_bytes"`
-	ImageTokens     int64  `json:"image_tokens"`
-	FramingTokens   int64  `json:"framing_tokens"`
-	InputTokens     int64  `json:"input_tokens"`
-	OutputReserve   int64  `json:"output_reserve"`
-	TotalTokens     int64  `json:"total_tokens"`
+	// Coverage metadata is produced while examining the complete input, never
+	// inferred from a lossy decision projection or an opaque total-only count.
+	CoverageKnown   bool     `json:"-"`
+	UncoveredInputs []string `json:"-"`
+	Method          string   `json:"method"`
+	TextBytes       int64    `json:"text_bytes"`
+	StructuredBytes int64    `json:"structured_bytes"`
+	ImageTokens     int64    `json:"image_tokens"`
+	FramingTokens   int64    `json:"framing_tokens"`
+	InputTokens     int64    `json:"input_tokens"`
+	OutputReserve   int64    `json:"output_reserve"`
+	TotalTokens     int64    `json:"total_tokens"`
 }
 
 func saturatedSum(values ...int64) int64 {
@@ -37,7 +41,7 @@ func EstimateContext(_ Model, r Request) (int64, bool, error) {
 	return e.TotalTokens, false, err
 }
 func EstimateRequestContext(r Request) (ContextEstimate, error) {
-	e := ContextEstimate{Method: "semantic_bytes_v1", OutputReserve: 4096}
+	e := ContextEstimate{Method: ContextEstimatorVersion, OutputReserve: 4096, CoverageKnown: true, UncoveredInputs: ChatCalibrationCoverage(r)}
 	text := func(s string) { e.TextBytes = saturatedSum(e.TextBytes, int64(len(s))) }
 	structure := func(raw json.RawMessage) error {
 		if len(raw) == 0 {

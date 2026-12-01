@@ -18,7 +18,10 @@
       },
       "thinking_format": {
         "type": "string",
-        "enum": ["top_level", "chat_template_kwargs"],
+        "enum": [
+          "top_level",
+          "chat_template_kwargs"
+        ],
         "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
       },
       "protocol": {
@@ -123,6 +126,69 @@
           "structured_output"
         ],
         "additionalProperties": false
+      },
+      "context_calibration": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "Optional text-only heuristic input correction. Omission preserves existing evidence only when target identity is unchanged; null removes it. Write only after independent holdout acceptance. Explicit stale bindings are rejected; provider endpoint/protocol edits clear affected calibrations atomically.",
+        "properties": {
+          "factor_bps": {
+            "type": "integer",
+            "minimum": 10000,
+            "maximum": 40000
+          },
+          "binding": {
+            "type": "object",
+            "properties": {
+              "provider_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+              },
+              "upstream_name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "endpoint": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "description": "Effective provider API prefix with trailing slashes removed."
+              },
+              "protocol": {
+                "enum": [
+                  "openai",
+                  "anthropic"
+                ]
+              },
+              "estimator_version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Current estimators: semantic_bytes_v1 (Chat), native_messages_bytes_v1 (Messages). Bind and validate evidence separately; other persisted versions stay readable but inactive."
+              },
+              "coverage": {
+                "const": "text_only"
+              }
+            },
+            "required": [
+              "provider_id",
+              "upstream_name",
+              "endpoint",
+              "protocol",
+              "estimator_version",
+              "coverage"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "factor_bps",
+          "binding"
+        ],
+        "additionalProperties": false
       }
     },
     "required": [
@@ -203,7 +269,10 @@
       },
       "thinking_format": {
         "type": "string",
-        "enum": ["top_level", "chat_template_kwargs"],
+        "enum": [
+          "top_level",
+          "chat_template_kwargs"
+        ],
         "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
       },
       "protocol": {

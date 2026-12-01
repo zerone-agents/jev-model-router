@@ -38,7 +38,7 @@ func (g *bifrostGenerator) acquire(t routing.Target) (*bifrost.Bifrost, func(), 
 	if e != nil {
 		return nil, nil, "", routing.Fail("config_missing", "provider credential unavailable")
 	}
-	baseURL := strings.TrimRight(t.Provider.BaseURL, "/")
+	baseURL := t.Provider.Endpoint()
 	identity := sha256.Sum256(append([]byte(string(t.Provider.EffectiveProtocol())+"\x00"+baseURL+"\x00v1:timeout300:concurrency8:retries0\x00"), key...))
 	g.mu.Lock()
 	defer g.mu.Unlock()

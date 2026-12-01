@@ -6,6 +6,7 @@ import (
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"math"
 	"math/big"
+	"sort"
 )
 
 func nativeSum(values ...int64) int64 {
@@ -22,7 +23,8 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 	var doc messagesDocument
 	_ = json.Unmarshal(p.body, &doc)
 	limit, _ := new(big.Rat).SetString(string(doc.MaxTokens))
-	e := routing.ContextEstimate{Method: "native_messages_bytes_v1", OutputReserve: limit.Num().Int64()}
+	e := routing.ContextEstimate{Method: routing.NativeContextEstimatorVersion, OutputReserve: limit.Num().Int64(), CoverageKnown: true}
+	uncovered := map[string]bool{}
 	text := func(s string) { e.TextBytes = nativeSum(e.TextBytes, int64(len(s))) }
 	structure := func(raw json.RawMessage) {
 		var compact bytes.Buffer
@@ -41,22 +43,30 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 			case "text":
 				text(b.Text)
 			case "image":
+				uncovered["images"] = true
 				e.ImageTokens = nativeSum(e.ImageTokens, 8192)
 			case "thinking":
+				uncovered["unknown_input"] = true
 				text(b.Thinking)
 				text(b.Signature)
 			case "redacted_thinking":
+				uncovered["unknown_input"] = true
 				text(b.Data)
 			case "tool_use":
+				uncovered["tool_calls"] = true
 				text(b.ID)
 				text(b.Name)
 				structure(b.Input)
 				e.FramingTokens = nativeSum(e.FramingTokens, 8)
 			case "tool_result":
+				uncovered["tool_results"] = true
 				text(b.ToolUseID)
 				content(b.Content)
+			default:
+				uncovered["unknown_input"] = true
 			}
 			if len(b.Cache) > 0 {
+				uncovered["unknown_input"] = true
 				structure(b.Cache)
 			}
 		}
@@ -70,6 +80,7 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 		content(m.Content)
 	}
 	for _, raw := range doc.Tools {
+		uncovered["tool_definitions"] = true
 		e.FramingTokens = nativeSum(e.FramingTokens, 8)
 		structure(raw)
 	}
@@ -77,10 +88,31 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 	_ = json.Unmarshal(p.body, &fields)
 	for _, key := range []string{"tool_choice", "output_config", "thinking", "metadata", "stop_sequences"} {
 		if raw := fields[key]; len(raw) > 0 {
+			switch key {
+			case "tool_choice":
+				uncovered["tool_choice"] = true
+			case "output_config":
+				var output map[string]json.RawMessage
+				json.Unmarshal(raw, &output)
+				if output["format"] != nil {
+					uncovered["structured_output"] = true
+				}
+				for field := range output {
+					if field != "format" {
+						uncovered["unknown_input"] = true
+					}
+				}
+			default:
+				uncovered["unknown_input"] = true
+			}
 			structure(raw)
 		}
 	}
 	e.InputTokens = nativeSum((e.TextBytes+3)/4, e.StructuredBytes, e.ImageTokens, e.FramingTokens)
 	e.TotalTokens = nativeSum(e.InputTokens, e.OutputReserve)
+	for category := range uncovered {
+		e.UncoveredInputs = append(e.UncoveredInputs, category)
+	}
+	sort.Strings(e.UncoveredInputs)
 	return e, false, nil
 }

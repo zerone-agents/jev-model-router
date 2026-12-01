@@ -2,6 +2,7 @@ package routing
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func TestEstimateComponents(t *testing.T) {
 	}
 	r.Messages[2].Content = json.RawMessage(`[{"type":"text","text":"🙂"},{"type":"image_url","image_url":{"url":"https://example.com/a-much-longer-url","detail":"high"}}]`)
 	other, err := EstimateRequestContext(r)
-	if err != nil || other != e {
+	if err != nil || !reflect.DeepEqual(other, e) {
 		t.Fatalf("image encoding changed estimate %+v %v", other, err)
 	}
 	// The estimate itself never changes original content.
