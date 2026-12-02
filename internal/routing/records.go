@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -35,13 +35,17 @@ type RecordSink interface {
 	Append(context.Context, Record) error
 }
 type Recorder struct {
-	Sink     RecordSink
-	Timeout  time.Duration
-	degraded atomic.Bool
+	Sink    RecordSink
+	Timeout time.Duration
+	mu      sync.Mutex
+	status  RecordStorageStatus
 }
 
-func (r *Recorder) Degraded() bool { return r.degraded.Load() }
-func (r *Recorder) MarkDegraded()  { r.degraded.Store(true) }
+func (r *Recorder) Degraded() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status.Writes.Degraded
+}
 
 // Save is synchronous and bounded by the sink's context-aware storage operation.
 // Failure is sticky until restart, ensuring intermittent loss remains visible.
@@ -55,9 +59,10 @@ func (r *Recorder) Save(record Record) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	if r.Sink.Append(ctx, record) != nil {
-		r.MarkDegraded()
-	}
+	err := r.Sink.Append(ctx, record)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status.Writes.observe(ctx, err, false)
 }
 
 // RequestSummary retains only bounded text from the last user message. Tool

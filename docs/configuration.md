@@ -14,6 +14,7 @@ The management API persists runtime business configuration in SQLite. Environmen
 | first_event_timeout | 60s |
 | idle_timeout | 60s |
 | record_timeout | 100ms |
+| record_maintenance_timeout | 5s |
 | max_body_bytes | 16777216 |
 | stream_buffer | 8 |
 | retention_days | 7 |
@@ -44,7 +45,40 @@ Example startup JSON:
 
 first_event_timeout covers stream establishment through the first valid SSE event, or the complete response for non-streaming calls and fixed connectivity tests. Afterwards, idle_timeout bounds event waits and downstream writes without a total duration limit for a healthy stream. Generation clients retain at most 16 provider-address/key snapshots. When full, additional targets are rejected explicitly instead of replacing in-flight configuration.
 
-Each recording attempt waits at most record_timeout. `retention_days` (1–3650, default 7) limits age; `record_max_count` (1–10000000, default 100000) limits count. Their environment variables are `JEV_ROUTER_RETENTION_DAYS` and `JEV_ROUTER_RECORD_MAX_COUNT`, effective after restart. Each write transaction enforces the count limit by evicting the oldest entries in insertion order. Startup cleanup after lowering the limit deletes at most 1000 entries per batch. Expiry cleanup runs in batches at startup and hourly, so expired entries may remain until the next pass. Freed SQLite pages are reusable, but cleanup neither shrinks the file automatically nor guarantees a disk-byte limit. Background cleanup or record-write failures set status.get records_degraded and a warning until restart. Records are not transactional audits and are not lossless. The database is for one instance process; do not share one file across processes.
+Each recording attempt waits at most `record_timeout`. `retention_days` (1–3650, default 7) limits age; `record_max_count` (1–10000000, default 100000) limits count. Their environment variables are `JEV_ROUTER_RETENTION_DAYS` and `JEV_ROUTER_RECORD_MAX_COUNT`, effective after restart. Each write transaction enforces the count limit by evicting the oldest entries in insertion order. Startup cleanup after lowering the limit deletes at most 1000 entries per batch.
+
+Expiry cleanup runs at startup and hourly with its own `record_maintenance_timeout`
+budget, default 5s, covering both routing records and failure captures. Set
+`JEV_ROUTER_RECORD_MAINTENANCE_TIMEOUT` or the equivalent JSON field to adjust it
+after measuring cleanup latency; changing it requires restart and does not extend
+request recording waits. Routing-record expiry is deleted in batches. Expired
+entries may remain until a later successful pass. Freed SQLite pages are reusable,
+but cleanup neither shrinks the file automatically nor guarantees a disk-byte limit.
+Records are not transactional audits and are not lossless. The database is for one
+instance process; do not share one file across processes.
+
+### Record storage diagnostics
+
+Run `jev-router schema status.get`, then pass `{}` on stdin to
+`jev-router call status.get --json -` to inspect `record_storage.writes` and
+`record_storage.maintenance`. The
+[management contract](../contracts/README.md#record-storage-status) defines their
+safe failure reasons, timestamps and recovery rules. Older servers may omit this
+diagnostic object; an absent object does not establish storage health.
+
+A write failure sets `records_degraded` and its warning until restart: a later
+successful write does not restore a missing record. A cleanup failure sets the
+separate `record_maintenance_degraded` warning and the dashboard cleanup notice;
+it does not imply that a new routing record was lost. Cleanup degradation clears
+on the next successful pass. Both histories are process-local and reset on restart,
+so retain diagnostic output before restarting when investigating a failure.
+
+For `timeout`, compare the affected operation with its own timeout setting and
+check database contention and disk latency. For `storage_error`, check free space,
+database-directory permissions for the running user, and SQLite integrity. Check
+`records.list` for recent persisted records as additional evidence; successful reads
+alone do not prove that every write succeeded. Report any remaining gap in record
+history even after the current storage operation recovers.
 
 
 ## Management dashboard

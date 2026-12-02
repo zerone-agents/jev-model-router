@@ -42,6 +42,50 @@ it("empty records do not fabricate metrics", async () => {
   );
   expect(await screen.findByText("No routing records yet")).toBeInTheDocument();
 });
+it("reports retention failure without implying missing routing records", async () => {
+  render(
+    <Overview
+      client={client({
+        ready: true,
+        version: 3,
+        enabled_models: 2,
+        records_degraded: false,
+        record_storage: { maintenance: { degraded: true } },
+      })}
+      lang="en"
+      onError={() => {}}
+    />,
+  );
+  expect(
+    await screen.findByText(/Record retention cleanup is delayed/),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/records may be missing/)).not.toBeInTheDocument();
+});
+it("shows write loss independently of retention recovery", async () => {
+  render(
+    <Overview
+      client={client({
+        ready: true,
+        version: 3,
+        enabled_models: 2,
+        records_degraded: true,
+        record_storage: {
+          maintenance: {
+            degraded: false,
+            last_failure_reason: "timeout",
+            last_success_at: "2026-12-02T06:01:00Z",
+          },
+        },
+      })}
+      lang="en"
+      onError={() => {}}
+    />,
+  );
+  expect(await screen.findByText(/records may be missing/)).toBeInTheDocument();
+  expect(
+    screen.queryByText(/Record retention cleanup is delayed/),
+  ).not.toBeInTheDocument();
+});
 it("model descriptions are rendered as text", async () => {
   render(
     <Models

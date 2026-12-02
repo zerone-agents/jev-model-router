@@ -120,6 +120,30 @@ Optional `route.inspect.context_estimate` returns semantic_bytes_v1 components a
 
 Explicit-model route.inspect skips context estimation, omits context_estimate and sets context_exact=false to mean uncounted. It still validates request format, enabled state and capabilities.
 
+### Record storage status
+
+`status.get.record_storage` contains separate `writes` and `maintenance`
+observations. Each has `degraded` and optional `last_success_at`,
+`last_failure_at` and `last_failure_reason`. Times are UTC completion times;
+unobserved success/failure fields are omitted. Failure reasons are limited to
+`timeout`, `cancelled` and `storage_error`; raw database errors, filesystem paths,
+request bodies and credentials are excluded.
+
+`records_degraded` and its warning mirror `record_storage.writes.degraded` from
+the same snapshot. A failed routing-record write remains degraded until restart,
+even after later successful writes, because the missing record is not recovered.
+`record_storage.maintenance` covers expiry cleanup for routing records and failure
+captures. Its failure emits `record_maintenance_degraded` without asserting record
+loss. The next successful cleanup clears only maintenance degradation and retains
+its last failure details. All observations reset on process restart; they are not
+an audit log. `failure_capture_degraded` continues to describe failed-capture
+write persistence separately.
+
+Runtime discovery publishes the complete diagnostic schema. Older instances may
+omit `record_storage`; consumers must keep the legacy `records_degraded` behavior
+and treat missing diagnostics as unavailable. The dashboard shows distinct write
+and retention notices. See [operational checks](../docs/configuration.md#record-storage-diagnostics).
+
 ## Context calibration
 
 `models.put` accepts optional `context_calibration` with integer `factor_bps`

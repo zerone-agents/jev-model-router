@@ -32,6 +32,7 @@ export function Overview(props: PageProps) {
     enabled_models: number;
     healthy_models?: number;
     records_degraded: boolean;
+    record_storage?: { maintenance: { degraded: boolean } };
   }>(props, "status.get", {}, refresh);
   return (
     <>
@@ -104,6 +105,15 @@ export function Overview(props: PageProps) {
                   lang,
                   "Routing record storage is degraded. Generation can continue, but records may be missing.",
                   "路由记录存储已降级。生成仍可继续，但记录可能缺失。",
+                )}
+              </div>
+            )}
+            {data.record_storage?.maintenance.degraded && (
+              <div className="notice error">
+                {text(
+                  lang,
+                  "Record retention cleanup is delayed. Expired records or failure captures may remain longer than configured.",
+                  "记录保留清理已延迟。过期的路由记录或失败捕获可能超出配置的保留期限。",
                 )}
               </div>
             )}

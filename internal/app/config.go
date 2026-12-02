@@ -25,12 +25,13 @@ type Config struct {
 	EncryptionKeyRef                                               string
 	Listen, Database, SettingsRef, InferenceRef                    string
 	DecisionTimeout, FirstEventTimeout, IdleTimeout, RecordTimeout time.Duration
+	RecordMaintenanceTimeout                                       time.Duration
 	MaxBodyBytes                                                   int64
 	StreamBuffer, RetentionDays, RecordMaxCount                    int
 }
 
 func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error) {
-	c := Config{Fallback: inference.DefaultFallbackConfig(), Health: health.DefaultConfig(), Playground: playground.DefaultLimits(), DecisionMaxBytes: decision.DefaultMaxBytes, Listen: "127.0.0.1:8080", Database: ".data/router.sqlite", SettingsRef: "env:JEV_ROUTER_SETTINGS_TOKEN", InferenceRef: "env:JEV_ROUTER_INFERENCE_TOKEN", DecisionTimeout: 10 * time.Second, FirstEventTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, RecordTimeout: 100 * time.Millisecond, MaxBodyBytes: 16 << 20, StreamBuffer: 8, RetentionDays: 7, RecordMaxCount: 100000}
+	c := Config{Fallback: inference.DefaultFallbackConfig(), Health: health.DefaultConfig(), Playground: playground.DefaultLimits(), DecisionMaxBytes: decision.DefaultMaxBytes, Listen: "127.0.0.1:8080", Database: ".data/router.sqlite", SettingsRef: "env:JEV_ROUTER_SETTINGS_TOKEN", InferenceRef: "env:JEV_ROUTER_INFERENCE_TOKEN", DecisionTimeout: 10 * time.Second, FirstEventTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, RecordTimeout: 100 * time.Millisecond, RecordMaintenanceTimeout: defaultRecordMaintenanceTimeout, MaxBodyBytes: 16 << 20, StreamBuffer: 8, RetentionDays: 7, RecordMaxCount: 100000}
 	values := map[string]json.RawMessage{}
 	if path != "" {
 		b, e := os.ReadFile(path)
@@ -43,7 +44,7 @@ func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error)
 		}
 	}
 	stringsMap := map[string]*string{"dashboard_origin": &c.DashboardOrigin, "encryption_key_ref": &c.EncryptionKeyRef, "listen": &c.Listen, "database": &c.Database, "settings_token_ref": &c.SettingsRef, "inference_token_ref": &c.InferenceRef}
-	durations := map[string]*time.Duration{"auto_fallback_timeout": &c.Fallback.Timeout, "decision_timeout": &c.DecisionTimeout, "first_event_timeout": &c.FirstEventTimeout, "idle_timeout": &c.IdleTimeout, "record_timeout": &c.RecordTimeout}
+	durations := map[string]*time.Duration{"auto_fallback_timeout": &c.Fallback.Timeout, "decision_timeout": &c.DecisionTimeout, "first_event_timeout": &c.FirstEventTimeout, "idle_timeout": &c.IdleTimeout, "record_timeout": &c.RecordTimeout, "record_maintenance_timeout": &c.RecordMaintenanceTimeout}
 	numbers := map[string]bool{"auto_fallback_enabled": true, "auto_fallback_max_retries": true, "decision_max_bytes": true, "max_body_bytes": true, "stream_buffer": true, "retention_days": true, "record_max_count": true}
 	for k := range c.Health.Numbers() {
 		numbers["health_"+k] = true
