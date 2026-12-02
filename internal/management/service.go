@@ -27,6 +27,7 @@ type Service struct {
 	mu                     sync.RWMutex
 	handlers               map[string]Handler
 	RecordsDegraded        func() bool
+	RecordStorageStatus    func() routing.RecordStorageStatus
 	FailureCaptureDegraded func() bool
 	ResolveSecret          func(string) ([]byte, error)
 }
@@ -135,15 +136,24 @@ func (s *Service) Execute(ctx context.Context, principal string, c Call) (Result
 				}
 			}
 		}
-		degraded := s.RecordsDegraded != nil && s.RecordsDegraded()
-		captureDegraded := s.FailureCaptureDegraded != nil && s.FailureCaptureDegraded()
-		result := Success(map[string]any{"failure_capture_degraded": captureDegraded, "version": cfg.Version, "ready": n > 0 && ((n == 1 && !needsDecision) || cfg.Decision.Model != ""), "enabled_models": n, "records_degraded": degraded, "auto_fallback": s.Fallback}, time.Now())
-		if healthAvailable {
-			var data map[string]any
-			_ = json.Unmarshal(result.Data, &data)
-			data["healthy_models"] = healthy
-			result.Data, _ = json.Marshal(data)
+		degraded := false
+		var recordStorage *routing.RecordStorageStatus
+		if s.RecordStorageStatus != nil {
+			status := s.RecordStorageStatus()
+			recordStorage = &status
+			degraded = status.Writes.Degraded
+		} else if s.RecordsDegraded != nil {
+			degraded = s.RecordsDegraded()
 		}
+		captureDegraded := s.FailureCaptureDegraded != nil && s.FailureCaptureDegraded()
+		data := map[string]any{"failure_capture_degraded": captureDegraded, "version": cfg.Version, "ready": n > 0 && ((n == 1 && !needsDecision) || cfg.Decision.Model != ""), "enabled_models": n, "records_degraded": degraded, "auto_fallback": s.Fallback}
+		if recordStorage != nil {
+			data["record_storage"] = *recordStorage
+		}
+		if healthAvailable {
+			data["healthy_models"] = healthy
+		}
+		result := Success(data, time.Now())
 		if s.Health != nil && (!healthAvailable || s.Health.Service.Warning()) {
 			result.Warnings = append(result.Warnings, "health_degraded")
 		}
@@ -152,6 +162,9 @@ func (s *Service) Execute(ctx context.Context, principal string, c Call) (Result
 		}
 		if degraded {
 			result.Warnings = append(result.Warnings, "records_degraded")
+		}
+		if recordStorage != nil && recordStorage.Maintenance.Degraded {
+			result.Warnings = append(result.Warnings, "record_maintenance_degraded")
 		}
 		return result, nil
 	case "privacy.get":

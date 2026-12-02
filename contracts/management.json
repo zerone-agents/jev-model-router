@@ -33,7 +33,8 @@
           "description": "The latest failed-capture write could not be persisted."
         },
         "records_degraded": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "At least one routing-record write failed in this process. Remains true until restart even after later writes succeed; retention cleanup failures are reported separately."
         },
         "auto_fallback": {
           "type": [
@@ -61,6 +62,25 @@
             "timeout_seconds"
           ],
           "additionalProperties": false
+        },
+        "record_storage": {
+          "type": "object",
+          "description": "Process-local observations for routing-record writes and routing-record/failure-capture expiry cleanup. Omitted by older instances. Raw errors and request content are never included.",
+          "properties": {
+            "writes": {
+              "$ref": "#/$defs/record_storage_operation",
+              "description": "Write degradation remains true until restart because a successful later write cannot restore a missing record."
+            },
+            "maintenance": {
+              "$ref": "#/$defs/record_storage_operation",
+              "description": "Cleanup degradation clears after the next successful cleanup; the latest failure history remains visible until restart."
+            }
+          },
+          "required": [
+            "writes",
+            "maintenance"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -69,7 +89,40 @@
         "enabled_models",
         "records_degraded"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "$defs": {
+        "record_storage_operation": {
+          "type": "object",
+          "properties": {
+            "degraded": {
+              "type": "boolean"
+            },
+            "last_success_at": {
+              "type": "string",
+              "format": "date-time",
+              "description": "UTC completion time of the latest successful operation in this process. Omitted before success."
+            },
+            "last_failure_at": {
+              "type": "string",
+              "format": "date-time",
+              "description": "UTC completion time of the latest failed operation in this process. Omitted before failure."
+            },
+            "last_failure_reason": {
+              "type": "string",
+              "enum": [
+                "timeout",
+                "cancelled",
+                "storage_error"
+              ],
+              "description": "Safe failure classification, omitted before failure; never the raw database or driver error."
+            }
+          },
+          "required": [
+            "degraded"
+          ],
+          "additionalProperties": false
+        }
+      }
     },
     "side_effects": [],
     "risk": "L0",

@@ -83,11 +83,9 @@ func Handler(cfg Config) (http.Handler, func(), error) {
 	recordDone := make(chan struct{})
 	recorder := &routing.Recorder{Sink: store, Timeout: cfg.RecordTimeout}
 	prune := func() {
-		ctx, cancel := context.WithTimeout(recordCtx, cfg.RecordTimeout)
-		defer cancel()
-		if store.Prune(ctx, time.Now(), cfg.RetentionDays) != nil {
-			recorder.MarkDegraded()
-		}
+		maintainRecords(recordCtx, recorder, cfg.RecordMaintenanceTimeout, func(ctx context.Context) error {
+			return store.Prune(ctx, time.Now(), cfg.RetentionDays)
+		})
 	}
 	prune()
 	go func() {
@@ -142,6 +140,7 @@ func Handler(cfg Config) (http.Handler, func(), error) {
 	}, Store: store, Planner: planner, Generator: gen, DecisionTimeout: cfg.DecisionTimeout, FirstEventTimeout: cfg.FirstEventTimeout}
 	checks.Register(service)
 	service.RecordsDegraded = recorder.Degraded
+	service.RecordStorageStatus = recorder.StorageStatus
 	service.FailureCaptureDegraded = store.FailureCaptureDegraded
 	registerFailureCaptures(service, store)
 	service.Register("records.list", func(ctx context.Context, _ string, call management.Call) (management.Result, error) {

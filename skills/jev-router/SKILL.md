@@ -111,6 +111,23 @@ Jev never receives tool definitions. Tool history contains only paired execution
 
 Discover `records.list` for paginated routing records. Use `offset` and `limit` for numbered pages, or continue with `next_cursor`; do not combine a nonempty cursor with a nonzero offset. `total` is the currently retained count; new writes and cleanup can change pages between calls. `decision_ms` measures selection only, not generation. `request_summary` retains at most 120 Unicode characters of text from the last user message, without an extra model call; missing summaries are normal for older records or messages without text. Records default to seven days and 100000 entries, discarding the oldest first. Configure `retention_days` / `JEV_ROUTER_RETENTION_DAYS` and `record_max_count` / `JEV_ROUTER_RECORD_MAX_COUNT`, then restart. Writes remain best effort, with degradation reported by `status.get`.
 
+### Diagnose record storage
+
+When storage warnings appear, discover `status.get` and call it with `{}` on stdin.
+Read `record_storage.writes` and `record_storage.maintenance` separately, preserving
+their last failure reason/time and last success time before a restart clears them.
+Older servers may omit these diagnostics; report that limitation.
+
+For `records_degraded`, treat the record history as potentially incomplete even
+if recent writes succeed. For `record_maintenance_degraded`, investigate overdue
+expiry cleanup rather than inferring lost routing records; verify recovery through
+a later status with maintenance degradation cleared. Follow the
+[storage diagnostic checks](../../docs/configuration.md#record-storage-diagnostics)
+for timeouts, storage errors and independent maintenance settings. Finish by
+reporting which operation failed, whether it has recovered, and any remaining
+uncertainty about missing records. Reading records successfully is not proof that
+every record was saved.
+
 ### Generation context estimate
 
 Inspect exposes optional `context_estimate` with semantic_bytes_v1 component accounting, separate input and output reserve, and total. This is heuristic (`context_exact=false`), independent of Jev decision bytes. For OpenAI upstreams, unspecified output reserves 4096 locally without injecting a limit; native Anthropic targets send and reserve 65536. If every otherwise eligible auto candidate exceeds capacity only by inexact estimation, `context_estimate_fallback` retains all candidates with the largest context window: one is selected directly, while multiple ties go through one Jev decision; the path remains context_estimate_fallback. Capability checks remain enforced; explicit models skip local context estimation/admission entirely and never switch; capacity is delegated to the upstream. Explicit inspect omits context_estimate and leaves context_exact=false (not counted). Generation requests remain complete and upstream errors do not trigger retries.
