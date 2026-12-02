@@ -108,7 +108,41 @@ Login exchanges Settings Bearer plus an empty JSON object for an HttpOnly cookie
 
 `chat.json` and `route.inspect` validate formats and values of `chat_template_kwargs.enable_thinking` and `reasoning_effort`, rejecting unknown template fields. With an explicit model, valid controls pass unchanged to OpenAI-compatible upstreams without requiring matching capability declarations. Native Anthropic maps thinking/effort through normalization rules and rejects combinations that cannot be preserved; see the [compatibility matrix](../docs/compatibility.md#openai-clients-with-native-anthropic-upstream-50). The upstream decides model support. Explicit failures do not remove parameters, downgrade effort or switch models.
 
-For Auto, `capabilities.reasoning` supplies the supported levels used for automatic effort adaptation. Auto rejects manual effort, disabled thinking and fixed budgets before external calls; enabled/adaptive thinking remains subject to adapter support. See [Automatic task effort](#automatic-task-effort) for derivation, singleton behavior and upgrade rules. Chat JSON/SSE preserves textual reasoning_content and permits assistant-history replay; signed/encrypted reasoning extensions are outside this contract.
+For Auto, `capabilities.reasoning` supplies the supported levels used for automatic effort adaptation. Auto rejects manual effort, disabled thinking and fixed budgets before external calls; enabled/adaptive thinking remains subject to adapter support. See [Automatic task effort](#automatic-task-effort) for derivation, singleton behavior and upgrade rules. Chat JSON/SSE preserves textual reasoning_content and permits assistant-history replay. Google thought signatures use the narrow extension below; other signed/encrypted Chat reasoning formats remain unsupported.
+
+## Google thought signatures in Chat
+
+Chat JSON/SSE and `route.inspect` accept
+`extra_content.google.thought_signature` on assistant messages and assistant
+`tool_calls[]`. The signature is an opaque, nonempty string of at most 1048576
+Unicode characters; the existing total request-body limit also applies. Other
+extension keys, null values and signatures on non-assistant messages are rejected.
+This is part of the shared Chat history schema published by CLI discovery.
+
+OpenAI-compatible generation preserves each signature at its original message or
+tool-call position, including signature-only SSE deltas. Clients must retain it
+when assembling deltas and replaying history. The Router does not decode,
+regenerate, copy between parallel calls or manufacture signatures. Invalid or
+unsupported upstream extension shapes fail explicitly rather than being dropped.
+A signature delta commits the stream, preventing Auto from combining it with a
+second model's output.
+
+Chat-to-native-Anthropic rejects signed Google history before generation.
+Messages conversion rejects Google-signed OpenAI responses because its native
+signature fields are not equivalent. Use Chat Completions with a stable explicit
+model for these continuations; Auto provides no signature affinity or authenticity
+validation. Model capability declarations still apply, including `tools`.
+The text-only Playground contract does not expose or replay Google signature
+metadata; use Chat Completions when exact signed continuation is required.
+
+Signatures are excluded from Jev selection and ordinary routing records, and
+redacted from public error details, including unlabelled echoes of known request
+or stream signatures. When the diagnostic redaction budget is exceeded, public
+error text is omitted while generation input remains intact. The full request
+still reaches the configured local privacy classifier. Capacity estimation counts signature bytes, and signed
+inputs skip pure-text calibration with `unknown_input`. Encrypted original
+requests in failure capture retain signatures for exact replay; safe projected
+captures omit them.
 
 ## Routing-record pagination and retention
 

@@ -1,6 +1,6 @@
-# Bifrost proxy transport correction
+# Bifrost dependency corrections
 
-This directory records the narrow correction applied to the sibling
+This directory records the narrow corrections applied to the sibling
 `bifrost-core` source snapshot. The root Go module uses a relative `replace`,
 so clean checkouts build without generating or modifying dependency files.
 `upstream.json` pins the original module version, commit and checksums;
@@ -8,7 +8,7 @@ so clean checkouts build without generating or modifying dependency files.
 contains upstream production Go files, module files and the original license.
 Upstream tests and documentation are omitted. Local regression tests are
 included by the patch. Git whitespace checks exclude the exact upstream snapshot
-and unified patch context; CI formats the five patched Go files separately and
+and unified patch context; CI formats the patched Go files separately and
 verifies every snapshot byte against the recorded source plus patch.
 
 Build from a Git checkout: module-only downloads omit nested modules. CLI
@@ -22,8 +22,7 @@ a final 2xx response, sharing one cumulative 64 KiB header budget and the origin
 deadline. An unexpected 101 upgrade is rejected. Cancellation closes the socket.
 TLS shutdown aborts the underlying connection before returning its concurrency slot, avoiding a blocked
 `close_notify`. Proxy responses become a fixed connection error and never enter
-upstream diagnostics. Existing protocol conversion and response parsing remain
-unchanged.
+upstream diagnostics.
 
 Explicit proxy connections are closed after each response; they do not reuse a
 connection pool. This adds connection/TLS overhead. Direct connections retain
@@ -31,11 +30,19 @@ the upstream pool and transport. Missing configured CA secrets still fail before
 network access. Environment-derived proxies and WebSockets are outside this
 correction and are not used by Router provider proxy configuration.
 
+The Chat metadata correction retains message-level `extra_content` through
+OpenAI request conversion and JSON response decoding, including assistant
+messages whose only populated assistant field is metadata. Streaming also
+forwards metadata-only deltas with absent or empty content. As with the
+upstream tool-call and stream-delta fields, this metadata remains opaque JSON;
+the Router owns its narrower public field validation. The dependency does not
+interpret, combine, or rewrite signature values.
+
 Reproduce the snapshot and run its focused regressions:
 
 ```sh
 python3 scripts/verify-bifrost-snapshot.py
-(cd third_party/bifrost-core && go test -race ./providers/utils -count=1)
+(cd third_party/bifrost-core && go test -race ./providers/utils ./providers/openai -count=1)
 ```
 
 Dependency acceptance used loopback mocks: 24 cancellation/timeout cases,
@@ -49,6 +56,13 @@ and Agent workflow regressions also passed. These checks do not prove production
 availability or Google API connectivity. An isolated Compose acceptance also
 verified Router through the pinned Mihomo image and a local fake outbound node,
 including JSON/SSE and direct-provider availability during proxy outage.
+
+Chat metadata regressions exercise conversion roundtrips, the real JSON
+response decoder, and the real SSE reader using an in-memory HTTP transport.
+They cover metadata-only messages and deltas, preservation of unknown nested
+metadata and large JSON integers, and absence of invented metadata on ordinary
+messages. These mock checks establish preservation, not upstream signature
+authenticity or cross-model replay compatibility.
 
 To update, select an immutable upstream module version, regenerate the snapshot
 and patch, and rerun the same transport and Router regressions. Remove the local

@@ -107,6 +107,40 @@ func TestCalibrationCoverageFromCompleteChat(t *testing.T) {
 		})
 	}
 }
+
+func TestGoogleSignatureDisablesTextCalibration(t *testing.T) {
+	for _, history := range []string{
+		`{"role":"assistant","content":"answer","extra_content":{"google":{"thought_signature":"signed"}}}`,
+		`{"role":"assistant","content":null,"extra_content":{"google":{"thought_signature":"signed"}}}`,
+		`{"role":"assistant","extra_content":{"google":{"thought_signature":"signed"}}}`,
+		`{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"read","arguments":"{}"},"extra_content":{"google":{"thought_signature":"signed"}}}]}`,
+	} {
+		var request Request
+		if err := json.Unmarshal([]byte(`{"model":"auto","messages":[`+history+`]}`), &request); err != nil {
+			t.Fatal(err)
+		}
+		coverage := ChatCalibrationCoverage(request)
+		if !strings.Contains(strings.Join(coverage, ","), "unknown_input") {
+			t.Fatalf("signature retained pure-text coverage: %v", coverage)
+		}
+	}
+
+	snapshot, request := calibratedFixture()
+	var history Message
+	if err := json.Unmarshal([]byte(`{"role":"assistant","content":"answer","extra_content":{"google":{"thought_signature":"signed"}}}`), &history); err != nil {
+		t.Fatal(err)
+	}
+	request.Messages = append(request.Messages, history)
+	calls := 0
+	plan, err := counterPlanner(&calls).Plan(context.Background(), snapshot, request)
+	if err != nil || !reflect.DeepEqual(plan.CandidateIDs, []string{"a", "b"}) {
+		t.Fatalf("signature used unverified text calibration: %+v %v", plan, err)
+	}
+	if len(plan.CapacityChecks) != 2 || plan.CapacityChecks[0].CalibrationSkipReason != "input_outside_calibration_coverage" ||
+		!reflect.DeepEqual(plan.CapacityChecks[0].UncoveredInputs, []string{"unknown_input"}) || plan.CapacityChecks[0].FactorBPS != 10000 {
+		t.Fatalf("signature calibration skip was not explained: %+v", plan.CapacityChecks)
+	}
+}
 func TestExact260kNeverReentersFallback(t *testing.T) {
 	for _, mode := range []string{"sole", "larger", "mixed_overflow"} {
 		t.Run(mode, func(t *testing.T) {

@@ -44,6 +44,9 @@ func (g *bifrostGenerator) completeMessages(ctx context.Context, t routing.Targe
 	if out == nil || len(out.Choices) != 1 || out.Choices[0].Message == nil {
 		return nil, routing.TemporaryUpstream(routing.Fail("upstream_error", "invalid generation result"))
 	}
+	if err := checkThoughtSignatures(out, true); err != nil {
+		return nil, err
+	}
 	choice := out.Choices[0]
 	hasStop := choice.StopString != nil && *choice.StopString != ""
 	if err = validMessagesFinish(choice.FinishReason, p.stops && !hasStop); err != nil {

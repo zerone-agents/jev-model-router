@@ -61,3 +61,28 @@ func TestEstimateOutputAndSaturation(t *testing.T) {
 		t.Fatal("overflow")
 	}
 }
+
+func TestGoogleSignatureEstimateCountsDecodedBytes(t *testing.T) {
+	var request Request
+	raw := []byte(`{"model":"auto","messages":[{"role":"user","content":"task"},{"role":"assistant","content":"answer","extra_content":{"google":{"thought_signature":"\u4e2d\ud83d\ude42\n"}}},{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"read","arguments":"{}"},"extra_content":{"google":{"thought_signature":"<sig>"}}}]}],"max_completion_tokens":16}`)
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate, err := EstimateRequestContext(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Signature bytes are opaque semantic bytes, not the escaped JSON envelope
+	// or a count of Unicode characters: 8 bytes for the message, 5 for the call.
+	if estimate.TextBytes != 4+6+4+4+8+5 || estimate.StructuredBytes != 2 || estimate.InputTokens != 30 || estimate.TotalTokens != 46 {
+		t.Fatalf("signature estimate: %+v", estimate)
+	}
+	after, err := json.Marshal(request)
+	if err != nil || string(before) != string(after) || string(request.PrivacyInput()) != string(raw) {
+		t.Fatal("estimation changed generation or privacy input")
+	}
+}

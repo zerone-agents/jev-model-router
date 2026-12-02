@@ -1222,7 +1222,7 @@ func (cm *ChatMessage) UnmarshalJSON(data []byte) error {
 	// Only set if any field is populated
 	if assistantMsg.Refusal != nil || assistantMsg.Reasoning != nil ||
 		len(assistantMsg.ReasoningDetails) > 0 || len(assistantMsg.Annotations) > 0 ||
-		len(assistantMsg.ToolCalls) > 0 || assistantMsg.Audio != nil {
+		len(assistantMsg.ToolCalls) > 0 || assistantMsg.Audio != nil || len(assistantMsg.ExtraContent) > 0 {
 		cm.ChatAssistantMessage = &assistantMsg
 	}
 
@@ -1570,6 +1570,7 @@ type ChatAssistantMessage struct {
 	ReasoningDetails []ChatReasoningDetails           `json:"reasoning_details,omitempty"`
 	Annotations      []ChatAssistantMessageAnnotation `json:"annotations,omitempty"`
 	ToolCalls        []ChatAssistantMessageToolCall   `json:"tool_calls,omitempty"`
+	ExtraContent     json.RawMessage                  `json:"extra_content,omitempty"` // Opaque provider metadata retained for history replay.
 }
 
 // MarshalJSON emits reasoning under both spellings the ecosystem uses.

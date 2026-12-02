@@ -23,7 +23,7 @@ func chatSemanticEvent(e routing.Event) bool {
 		if d == nil {
 			continue
 		}
-		if len(d.ToolCalls) > 0 || (d.ReasoningContent != nil && *d.ReasoningContent != "") || (d.Refusal != nil && *d.Refusal != "") {
+		if d.ExtraContent != nil || len(d.ToolCalls) > 0 || (d.ReasoningContent != nil && *d.ReasoningContent != "") || (d.Refusal != nil && *d.Refusal != "") {
 			return true
 		}
 		if len(d.Content) > 0 && string(d.Content) != "null" && string(d.Content) != `""` {

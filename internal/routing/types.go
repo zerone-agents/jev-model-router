@@ -84,13 +84,14 @@ type Snapshot struct {
 	Prompt    string         `json:"prompt"`
 }
 type Message struct {
-	ReasoningContent *string         `json:"reasoning_content,omitempty"`
-	Refusal          *string         `json:"refusal,omitempty"`
-	Role             string          `json:"role,omitempty"`
-	Content          json.RawMessage `json:"content,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	ToolCallID       string          `json:"tool_call_id,omitempty"`
-	ToolCalls        []ToolCall      `json:"tool_calls,omitempty"`
+	ExtraContent     *GoogleExtraContent `json:"extra_content,omitempty"`
+	ReasoningContent *string             `json:"reasoning_content,omitempty"`
+	Refusal          *string             `json:"refusal,omitempty"`
+	Role             string              `json:"role,omitempty"`
+	Content          json.RawMessage     `json:"content,omitempty"`
+	Name             string              `json:"name,omitempty"`
+	ToolCallID       string              `json:"tool_call_id,omitempty"`
+	ToolCalls        []ToolCall          `json:"tool_calls,omitempty"`
 }
 type Function struct {
 	Name        string          `json:"name"`
@@ -103,10 +104,21 @@ type Tool struct {
 	Function Function `json:"function"`
 }
 type ToolCall struct {
-	Index    *int         `json:"index,omitempty"`
-	ID       string       `json:"id,omitempty"`
-	Type     string       `json:"type,omitempty"`
-	Function CallFunction `json:"function"`
+	ExtraContent *GoogleExtraContent `json:"extra_content,omitempty"`
+	Index        *int                `json:"index,omitempty"`
+	ID           string              `json:"id,omitempty"`
+	Type         string              `json:"type,omitempty"`
+	Function     CallFunction        `json:"function"`
+}
+
+// GoogleExtraContent carries opaque continuation state, not visible reasoning.
+// Keep it attached to its original message or tool call when replaying history.
+type GoogleExtraContent struct {
+	Google GoogleThoughtContent `json:"google"`
+}
+
+type GoogleThoughtContent struct {
+	ThoughtSignature string `json:"thought_signature"`
 }
 type CallFunction struct {
 	Name      string `json:"name,omitempty"`

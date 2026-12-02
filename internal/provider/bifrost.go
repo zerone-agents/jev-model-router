@@ -104,6 +104,7 @@ func (g *bifrostGenerator) complete(ctx context.Context, t routing.Target, r rou
 	defer release()
 	ctx = failurecapture.WithUpstreamOrigin(ctx, t.Provider.BaseURL)
 	ctx = context.WithValue(ctx, upstreamSecretKey{}, secret)
+	ctx = withSignatureRedaction(ctx, r)
 	bc := schemas.NewBifrostContext(ctx, time.Time{})
 	defer bc.Cancel()
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
@@ -141,6 +142,7 @@ func (g *bifrostGenerator) stream(ctx context.Context, t routing.Target, r routi
 	}
 	ctx = failurecapture.WithUpstreamOrigin(ctx, t.Provider.BaseURL)
 	ctx = context.WithValue(ctx, upstreamSecretKey{}, secret)
+	ctx = withSignatureRedaction(ctx, r)
 	bc := schemas.NewBifrostContext(ctx, time.Time{})
 	// Inspect original usage presence: the pinned SDK otherwise invents a zero
 	// aggregate at stream completion. Raw frames stay inside this adapter.
@@ -234,6 +236,9 @@ func completion(in *schemas.BifrostChatResponse) (routing.Completion, error) {
 	if in == nil {
 		return routing.Completion{}, routing.TemporaryUpstream(routing.Fail("upstream_error", "empty generation result"))
 	}
+	if err := checkThoughtSignatures(in, false); err != nil {
+		return routing.Completion{}, err
+	}
 	safe := *in
 	safe.ExtraFields = schemas.BifrostResponseExtraFields{}
 	b, e := json.Marshal(&safe)
@@ -290,7 +295,7 @@ func providerError(ctx context.Context, fail *schemas.BifrostError) error {
 	}
 	// Only actual failed HTTP response bodies cross this boundary. SDK messages
 	// and raw requests are never used as fallback error details.
-	details := routing.SanitizeUpstream(fail.ExtraFields.RawResponse, upstreamSecret(ctx))
+	details := sanitizeProviderUpstream(ctx, fail.ExtraFields.RawResponse)
 	if details != nil {
 		addUpstreamRequestID(ctx, details, nil)
 	}
@@ -416,13 +421,17 @@ func upstreamSecret(ctx context.Context) string {
 }
 
 func addUpstreamRequestID(ctx context.Context, details *routing.UpstreamDetails, headers map[string]string) {
+	secrets, overflow := upstreamRedactionSecrets(ctx)
+	if overflow {
+		return
+	}
 	if headers == nil {
 		headers, _ = ctx.Value(schemas.BifrostContextKeyProviderResponseHeaders).(map[string]string)
 	}
 	for _, name := range []string{"request-id", "x-request-id", "cf-ray"} {
 		for key, id := range headers {
 			if strings.EqualFold(key, name) {
-				details.SetRequestID(id, upstreamSecret(ctx))
+				details.SetRequestID(id, secrets...)
 				return
 			}
 		}

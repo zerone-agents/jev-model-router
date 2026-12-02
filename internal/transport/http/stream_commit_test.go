@@ -17,6 +17,10 @@ func TestChatSemanticCommit(t *testing.T) {
 	if !chatSemanticEvent(routing.Event{Choices: []routing.Choice{{Delta: &d}}}) {
 		t.Fatal("reasoning not committed")
 	}
+	d = routing.Delta{ExtraContent: &routing.GoogleExtraContent{Google: routing.GoogleThoughtContent{ThoughtSignature: "opaque"}}}
+	if !chatSemanticEvent(routing.Event{Choices: []routing.Choice{{Delta: &d}}}) {
+		t.Fatal("signature-only output not committed")
+	}
 }
 func TestPreambleBounds(t *testing.T) {
 	b := preambleBudget{}

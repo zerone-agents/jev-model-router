@@ -39,6 +39,30 @@ SSE usage reflects upstream reporting: absent values are omitted and explicit ze
 
 Historical assistant tool calls treat content:null and absent content as equivalent. Adapter-added tool_calls.index does not change semantic comparison and is omitted from non-streaming tool responses. Streaming deltas retain index; IDs, names, argument strings, ordering and results remain intact. End-to-end Bifrost/HTTP tests cover complete tool rounds.
 
+## Google OpenAI-compatible thought signatures
+
+The [Chat signature contract](../contracts/README.md#google-thought-signatures-in-chat)
+adds `extra_content.google.thought_signature` to assistant messages and tool calls.
+This uses the existing OpenAI-compatible provider protocol without a Gemini model
+allowlist or new configuration flag. The native Gemini protocol remains separate.
+
+Local mock-upstream regressions exercise real Router/Bifrost conversion for JSON
+and SSE, parallel calls, fragmented arguments, signature-only frames and a second
+request carrying the original signatures. They also exercise explicit rejection
+at native Messages conversion boundaries. Run:
+
+```sh
+go test ./contracts ./internal/provider ./internal/transport/http -run 'ThoughtSignature|GoogleSignature|ChatSemanticCommit' -count=1
+```
+
+These fixtures establish wire preservation, not Google signature authenticity,
+live model support or client SDK retention. Before enabling tools for a Google
+model, test a real two-turn tool exchange through Chat with the intended client.
+Keep the complete assistant response, including per-call metadata; an SDK that
+removes unknown fields still breaks continuation even when Router preserves them.
+Signed history contributes to the byte estimate and bypasses pure-text calibration;
+Auto does not guarantee continuation on the original upstream model.
+
 ## Real-endpoint smoke checks
 
 Official Jev `jev-1.13.0` and Alibaba Cloud `qwen3.8-flash` / `qwen3.8-max` were used to verify multi-candidate selection, generation and record retrieval. Both generation models passed JSON, SSE, tool_choice=auto and tool-history continuation without top-level tools. Provider base_url includes the full compatibility prefix; the adapter appends only `/chat/completions`, with strict JSON/SSE regression tests.

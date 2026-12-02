@@ -105,7 +105,8 @@ func checkWire(target routing.Target, r routing.Request) error {
 }
 
 // The pinned adapter adds stream indexes to historical calls and omits null
-// assistant content. These representations carry the same tool-turn semantics.
+// assistant content for tool calls or opaque continuation metadata. These
+// representations carry the same assistant-turn semantics.
 // All call IDs, argument strings, ordering and tool result contents still compare.
 func normalizeToolHistory(request map[string]any) {
 	messages, _ := request["messages"].([]any)
@@ -115,7 +116,7 @@ func normalizeToolHistory(request map[string]any) {
 			continue
 		}
 		calls, _ := m["tool_calls"].([]any)
-		if len(calls) == 0 {
+		if len(calls) == 0 && m["extra_content"] == nil {
 			continue
 		}
 		if m["content"] == nil {

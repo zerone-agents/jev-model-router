@@ -198,6 +198,22 @@ Use `jev-router-cli schema status.get` and `jev-router-cli schema records.list` 
 
 Use the returned Router request ID to find its `records.list` entry and inspect `error_field` and `attempts`; `error_field` contains an allowlisted protocol field name or `unknown_field`, never its value. Only safe metadata is persisted. Error responses can include sanitized response-only attempt details. Do not infer zero cost from missing usage or automatically replay a failed request. `route.inspect` evaluates one selection and does not forecast fallback.
 
+## Continue Google signed tool calls
+
+Use Chat Completions for Google OpenAI-compatible thought signatures. Discover
+`route.inspect` and confirm the model has `tools: true` before a tool exchange.
+Keep `extra_content.google.thought_signature` on its original assistant message
+or tool call; assemble SSE metadata as well as content and arguments. Replay the
+complete assistant message followed by matching tool results. Choose the same
+explicit model for continuation because Auto has no signature affinity.
+
+Verify two real turns with the intended SDK before claiming compatibility: the
+first must return a tool call with its signature, and the second must send that
+signature unchanged and finish normally. A simple `models.test` does not verify
+this. Use request IDs and encrypted original failure captures if continuation
+fails. The [signature contract](../../contracts/README.md#google-thought-signatures-in-chat)
+defines limits, diagnostics and the native Messages conversion exclusions.
+
 ## Decision usage in routing records
 
 `records.list` exposes optional `decision_usage` on each record and attempt.

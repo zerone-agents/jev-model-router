@@ -134,6 +134,30 @@
                     "arguments"
                   ],
                   "additionalProperties": false
+                },
+                "extra_content": {
+                  "type": "object",
+                  "description": "Opaque Google thought signature. Replay unchanged on the same assistant message or tool call.",
+                  "properties": {
+                    "google": {
+                      "type": "object",
+                      "properties": {
+                        "thought_signature": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1048576
+                        }
+                      },
+                      "required": [
+                        "thought_signature"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "google"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -149,6 +173,30 @@
           "reasoning_content": {
             "type": "string",
             "maxLength": 1048576
+          },
+          "extra_content": {
+            "type": "object",
+            "description": "Opaque Google thought signature. Replay unchanged on the same assistant message or tool call.",
+            "properties": {
+              "google": {
+                "type": "object",
+                "properties": {
+                  "thought_signature": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1048576
+                  }
+                },
+                "required": [
+                  "thought_signature"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "google"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -160,6 +208,34 @@
             "if": {
               "required": [
                 "reasoning_content"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "assistant"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "extra_content"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "assistant"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "tool_calls"
               ]
             },
             "then": {
