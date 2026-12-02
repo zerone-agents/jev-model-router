@@ -6,7 +6,8 @@ services:
     command: ["-d", "/root/.config/mihomo", "-f", "/etc/mihomo/config.yaml"]
     volumes:
       - type: bind
-        source: ./mihomo/config.yaml
+        # The file must exist on the Docker host, including Portainer endpoints.
+        source: ${MIHOMO_CONFIG_PATH:-/opt/jev-router/mihomo/config.yaml}
         target: /etc/mihomo/config.yaml
         read_only: true
         bind:
