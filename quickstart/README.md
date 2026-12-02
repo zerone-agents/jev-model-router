@@ -164,15 +164,20 @@ an alternative network exit. Install a Router release whose live
 override above until such a release is published. Check the deployed schema even
 when using `latest`.
 
-From `quickstart/`, create the private configuration:
+The default configuration path is `/opt/jev-router/mihomo/config.yaml` on the
+Docker daemon host. From `quickstart/` on that host, prepare the private file
+without overwriting an existing configuration:
 
 ```sh
-umask 077
-cp mihomo/config.example.yaml mihomo/config.yaml
+sudo install -d -m 700 /opt/jev-router/mihomo
+if ! sudo test -e /opt/jev-router/mihomo/config.yaml; then
+  sudo install -m 600 mihomo/config.example.yaml /opt/jev-router/mihomo/config.yaml
+fi
+sudoedit /opt/jev-router/mihomo/config.yaml
 ```
 
-Edit `mihomo/config.yaml` locally. The example rejects every request. Enable its
-private subscription provider, replace the placeholder URL, and change the
+The example rejects every request. Enable its private subscription provider,
+replace the placeholder URL, and change the
 OUTBOUND group from `proxies: [REJECT]` to `use: [private-subscription]` to select
 from your own nodes. Choose a usable node/order in the private configuration;
 keep the MATCH rule on OUTBOUND and omit DIRECT fallbacks. A subscription must
@@ -180,6 +185,14 @@ contain [Mihomo-compatible proxy definitions](https://wiki.metacubex.one/en/conf
 Keep subscriptions, downloaded node files and credentials private. Git ignores
 private files under `mihomo/`; the image build excludes `quickstart/` entirely.
 The agent should guide this step with placeholders; the operator enters secrets.
+
+To use an existing configuration, set `MIHOMO_CONFIG_PATH` in `.env` to its
+absolute path on the Docker host. This also supports a file kept under
+`quickstart/mihomo/`. For Portainer, set the variable in the Stack environment
+variables; an export in another shell does not configure that Stack. Prepare
+the file on the selected Docker endpoint, not inside the Portainer container.
+When using its web editor, copy the example contents into that host file.
+The bind mount is read-only and does not create a missing file or directory.
 
 Select the Compose file set for this shell. For a published Router release with
 proxy support:

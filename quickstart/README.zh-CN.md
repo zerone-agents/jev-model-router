@@ -144,20 +144,31 @@ Decider 2B 和 D3 使用独立服务、镜像和模型卷，通过现有 Router 
 `jev-router schema providers.put` 确认支持 `proxy_url`；包含该功能的版本发布前，
 使用上方源码构建覆盖文件。即使使用 `latest`，也要以实际运行的 schema 为准。
 
-在 `quickstart/` 中创建私有配置：
+默认配置路径为 Docker daemon 宿主机上的 `/opt/jev-router/mihomo/config.yaml`。
+在该服务器的 `quickstart/` 目录中准备私有文件，保留已有配置：
 
 ```sh
-umask 077
-cp mihomo/config.example.yaml mihomo/config.yaml
+sudo install -d -m 700 /opt/jev-router/mihomo
+if ! sudo test -e /opt/jev-router/mihomo/config.yaml; then
+  sudo install -m 600 mihomo/config.example.yaml /opt/jev-router/mihomo/config.yaml
+fi
+sudoedit /opt/jev-router/mihomo/config.yaml
 ```
 
-在本地编辑 `mihomo/config.yaml`。示例默认拒绝所有请求；启用注释中的订阅供应商，
+示例默认拒绝所有请求；启用注释中的订阅供应商，
 替换订阅 URL，并将 OUTBOUND 组的 `proxies: [REJECT]` 改为
 `use: [private-subscription]`，从自己的节点中选择。请在私有配置中安排可用节点及顺序，
 保留 MATCH 指向 OUTBOUND，不添加 DIRECT 兜底。订阅必须提供
 [Mihomo 兼容节点](https://wiki.metacubex.one/config/proxy-providers/)。
 订阅、下载的节点文件及凭证应保密；Git 忽略 `mihomo/` 下的私有文件，镜像构建也排除
 整个 `quickstart/`。Agent 提供占位说明，由用户自行在本地填写订阅秘密。
+
+若使用已有配置，在 `.env` 中将 `MIHOMO_CONFIG_PATH` 设置为该文件在 Docker
+宿主机上的绝对路径，也可指向已有的 `quickstart/mihomo/` 下的文件。使用 Portainer
+时，在 Stack 的环境变量中设置此变量；其他 Shell 中的 export 不会传给该 Stack。
+配置文件必须放在所选 Docker endpoint 的宿主机上，而不是 Portainer 容器内。
+通过网页编辑器部署时，将示例内容复制到该宿主机文件中。
+挂载保持只读，不会自动创建缺失的文件或目录。
 
 在当前 Shell 选择 Compose 文件集合。使用已支持代理功能的发布镜像时：
 
