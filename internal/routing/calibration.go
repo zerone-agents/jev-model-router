@@ -143,8 +143,16 @@ func ChatCalibrationCoverage(r Request) []string {
 		uncovered["structured_output"] = true
 	}
 	for _, m := range r.Messages {
+		if m.ExtraContent != nil {
+			uncovered["unknown_input"] = true
+		}
 		if len(m.ToolCalls) > 0 {
 			uncovered["tool_calls"] = true
+		}
+		for _, call := range m.ToolCalls {
+			if call.ExtraContent != nil {
+				uncovered["unknown_input"] = true
+			}
 		}
 		if m.Role == "tool" {
 			uncovered["tool_results"] = true

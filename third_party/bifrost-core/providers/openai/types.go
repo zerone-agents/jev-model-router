@@ -180,8 +180,9 @@ type OpenAIChatAssistantMessage struct {
 	ReasoningAlias   *string                        `json:"reasoning,omitempty"`
 	ReasoningDetails []schemas.ChatReasoningDetails `json:"reasoning_details,omitempty"`
 
-	Annotations []schemas.ChatAssistantMessageAnnotation `json:"annotations,omitempty"`
-	ToolCalls   []schemas.ChatAssistantMessageToolCall   `json:"tool_calls,omitempty"`
+	Annotations  []schemas.ChatAssistantMessageAnnotation `json:"annotations,omitempty"`
+	ToolCalls    []schemas.ChatAssistantMessageToolCall   `json:"tool_calls,omitempty"`
+	ExtraContent json.RawMessage                          `json:"extra_content,omitempty"`
 }
 
 // MarshalJSON implements custom JSON marshalling for OpenAIChatRequest.

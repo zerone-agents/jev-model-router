@@ -95,6 +95,9 @@ func EstimateRequestContext(r Request) (ContextEstimate, error) {
 		if m.Refusal != nil {
 			text(*m.Refusal)
 		}
+		if m.ExtraContent != nil {
+			text(m.ExtraContent.Google.ThoughtSignature)
+		}
 		for _, call := range m.ToolCalls {
 			e.FramingTokens = saturatedSum(e.FramingTokens, 8)
 			text(call.ID)
@@ -102,6 +105,9 @@ func EstimateRequestContext(r Request) (ContextEstimate, error) {
 			// Arguments are already a decoded string, not their escaped wire envelope.
 			// Preserve non-JSON partial/opaque arguments conservatively as byte counts.
 			e.StructuredBytes = saturatedSum(e.StructuredBytes, int64(len(call.Function.Arguments)))
+			if call.ExtraContent != nil {
+				text(call.ExtraContent.Google.ThoughtSignature)
+			}
 		}
 	}
 	for _, tool := range r.Tools {

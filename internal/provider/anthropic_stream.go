@@ -152,6 +152,9 @@ func (s *messagesStream) Next(ctx context.Context) (MessageEvent, error) {
 		if r == nil {
 			return MessageEvent{}, routing.TemporaryUpstream(routing.Fail("upstream_error", "invalid stream event"))
 		}
+		if err := checkThoughtSignatures(r, true); err != nil {
+			return MessageEvent{}, err
+		}
 		if captured, ok := r.ExtraFields.RawResponse.(string); ok && int64(len(captured)) > s.byteLimit {
 			return MessageEvent{}, routing.Fail("upstream_error", "Messages stream exceeds response byte limit")
 		}

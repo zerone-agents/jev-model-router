@@ -108,6 +108,11 @@ func initSchemas() {
 	}
 	b, _ = files.ReadFile("schemas/chat.json")
 	validators["chat"] = compile(b)
+	var chatSchema map[string]any
+	json.Unmarshal(b, &chatSchema)
+	message := chatSchema["properties"].(map[string]any)["messages"].(map[string]any)["items"].(map[string]any)
+	extra, _ := json.Marshal(message["properties"].(map[string]any)["extra_content"])
+	validators["chat.extra_content"] = compile(extra)
 	b, _ = files.ReadFile("schemas/messages.json")
 	validators["messages"] = compile(b)
 }

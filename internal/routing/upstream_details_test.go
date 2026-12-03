@@ -80,3 +80,37 @@ func TestBracketedProviderCodePreservesSafeText(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestUpstreamDetailsRedactsGoogleThoughtSignatures(t *testing.T) {
+	for _, raw := range []string{
+		`{"error":{"extra_content":{"google":{"thought_signature":"PRIVATE_SIGNATURE"}},"reason":"invalid signature"}}`,
+		`{"error":{"details":[{"thoughtSignature":"PRIVATE_SIGNATURE"},{"THOUGHT-SIGNATURE":"PRIVATE_SIGNATURE"}],"reason":"invalid signature"}}`,
+		`{"error":{"message":"Invalid signature: {\"extra_content\":{\"google\":{\"thought_signature\":\"PRIVATE_SIGNATURE\"}}} retry the original signature"}}`,
+		`Invalid signature: thought_signature="PRIVATE_SIGNATURE"; retry the original signature`,
+		`Invalid signature: thoughtSignature=PRIVATE_SIGNATURE; retry the original signature`,
+	} {
+		body, err := json.Marshal(SanitizeUpstream(raw))
+		if err != nil || strings.Contains(string(body), "PRIVATE_SIGNATURE") {
+			t.Fatalf("signature escaped sanitization: %s (%v)", body, err)
+		}
+		if !strings.Contains(string(body), "signature") {
+			t.Fatalf("safe diagnostic explanation lost: %s", body)
+		}
+	}
+}
+
+func TestUpstreamRedactionDoesNotExpandMarkers(t *testing.T) {
+	if got := SanitizeUpstream(`"D"`, "D").Body; got != "[REDACTED]" {
+		t.Fatalf("replacement processed its own output: %q", got)
+	}
+	b, _ := json.Marshal(SanitizeUpstream(`prefix {"detail":"D"} suffix`, "D", "R", "E", "A", "C", "T", "[REDACTED]"))
+	if strings.Count(string(b), "[REDACTED]") != 1 || len(b) > 128 {
+		t.Fatalf("nested redaction expanded its marker: %s", b)
+	}
+	if got := upstreamLiteralRedactor([]string{"D", "R"}).Replace("[REDACTED]"); got != "[REDACTED]" {
+		t.Fatalf("existing marker expanded: %q", got)
+	}
+	if got := upstreamLiteralRedactor([]string{"prefix[REDACTED]suffix"}).Replace("prefix[REDACTED]suffix"); got != "[REDACTED]" {
+		t.Fatalf("marker shield hid a longer signature: %q", got)
+	}
+}

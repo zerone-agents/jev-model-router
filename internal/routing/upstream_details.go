@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -20,9 +21,9 @@ type UpstreamDetails struct {
 	Truncated bool   `json:"truncated"`
 }
 
-var sensitiveField = regexp.MustCompile(`(?i)^(authorization|proxyauthorization|.*apikey|.*secret.*|.*password.*|.*credential.*|accesstoken|refreshtoken|idtoken|token|cookie|setcookie|signature|messages|prompt|input|request|requestbody|headers)$`)
+var sensitiveField = regexp.MustCompile(`(?i)^(authorization|proxyauthorization|.*apikey|.*secret.*|.*password.*|.*credential.*|accesstoken|refreshtoken|idtoken|token|cookie|setcookie|signature|thoughtsignature|messages|prompt|input|request|requestbody|headers)$`)
 var authText = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[a-z0-9._~+/=:-]+`)
-var credentialText = regexp.MustCompile(`(?i)\b(api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|authorization|cookie|set-cookie)["']?\s*[:=]\s*("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;<>]+)`)
+var credentialText = regexp.MustCompile(`(?i)\b(api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|authorization|cookie|set-cookie|thought[-_ ]?signature)["']?\s*[:=]\s*("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;<>]+)`)
 var cookieText = regexp.MustCompile(`(?i)\b(?:set-cookie|cookie)\s*:\s*[^\r\n]+`)
 var keyText = regexp.MustCompile(`\b(sk-[A-Za-z0-9._-]+|apikey_[A-Za-z0-9._-]+)\b`)
 var safeErrorLabel = regexp.MustCompile(`^\[(?:内容安全|安全审核|敏感内容)\]`)
@@ -55,16 +56,9 @@ func SanitizeUpstream(raw any, secrets ...string) *UpstreamDetails {
 	if json.Unmarshal(b, &value) != nil {
 		value = strings.ToValidUTF8(string(b), "�")
 	}
+	literals := upstreamLiteralRedactor(secrets)
 	redact := func(s string) string {
-		for _, secret := range secrets {
-			if secret == "" {
-				continue
-			}
-			encoded, _ := json.Marshal(secret)
-			for _, variant := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret), base64.StdEncoding.EncodeToString([]byte(secret)), string(encoded[1 : len(encoded)-1])} {
-				s = strings.ReplaceAll(s, variant, "[REDACTED]")
-			}
-		}
+		s = literals.Replace(s)
 		s = cookieText.ReplaceAllString(s, "Cookie: [REDACTED]")
 		s = authText.ReplaceAllString(s, "$1 [REDACTED]")
 		s = credentialText.ReplaceAllString(s, "$1=[REDACTED]")
@@ -163,6 +157,37 @@ func SanitizeUpstream(raw any, secrets ...string) *UpstreamDetails {
 		return &UpstreamDetails{Body: text, Truncated: true}
 	}
 	return &UpstreamDetails{Body: value}
+}
+
+// Replace original input once, never recursively replacing text inserted by a
+// previous secret/encoding match. Protect existing markers across nested JSON
+// prose traversal while preferring longer whole values over their substrings.
+func upstreamLiteralRedactor(secrets []string) *strings.Replacer {
+	variants := map[string]bool{"[REDACTED]": true}
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		encoded, _ := json.Marshal(secret)
+		for _, variant := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret), base64.StdEncoding.EncodeToString([]byte(secret)), string(encoded[1 : len(encoded)-1])} {
+			variants[variant] = true
+		}
+	}
+	keys := make([]string, 0, len(variants))
+	for value := range variants {
+		keys = append(keys, value)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	pairs := make([]string, 0, len(keys)*2)
+	for _, value := range keys {
+		pairs = append(pairs, value, "[REDACTED]")
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // SetRequestID accepts bounded identifier syntax, never arbitrary header text.

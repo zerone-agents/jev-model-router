@@ -47,6 +47,14 @@ func prepareAnthropicUpstream(ctx *schemas.BifrostContext, t routing.Target, r r
 		return nil, nativeUnsupported("reasoning_effort")
 	}
 	for _, m := range r.Messages {
+		if m.ExtraContent != nil {
+			return nil, nativeUnsupported("messages.extra_content")
+		}
+		for _, call := range m.ToolCalls {
+			if call.ExtraContent != nil {
+				return nil, nativeUnsupported("messages.tool_calls.extra_content")
+			}
+		}
 		if m.Refusal != nil || m.Name != "" {
 			return nil, nativeUnsupported("messages")
 		}

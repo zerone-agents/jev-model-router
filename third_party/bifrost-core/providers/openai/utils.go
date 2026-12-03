@@ -186,6 +186,7 @@ func ConvertOpenAIMessagesToBifrostMessages(messages []OpenAIMessage) []schemas.
 				ReasoningDetails: message.OpenAIChatAssistantMessage.ReasoningDetails,
 				Annotations:      message.OpenAIChatAssistantMessage.Annotations,
 				ToolCalls:        message.OpenAIChatAssistantMessage.ToolCalls,
+				ExtraContent:     message.OpenAIChatAssistantMessage.ExtraContent,
 			}
 		}
 	}
@@ -251,10 +252,11 @@ func ConvertBifrostMessagesToOpenAIMessages(messages []schemas.ChatMessage) []Op
 				toolCalls = cloned
 			}
 			openaiMessages[i].OpenAIChatAssistantMessage = &OpenAIChatAssistantMessage{
-				Refusal:     message.ChatAssistantMessage.Refusal,
-				Reasoning:   message.ChatAssistantMessage.Reasoning,
-				Annotations: message.ChatAssistantMessage.Annotations,
-				ToolCalls:   toolCalls,
+				Refusal:      message.ChatAssistantMessage.Refusal,
+				Reasoning:    message.ChatAssistantMessage.Reasoning,
+				Annotations:  message.ChatAssistantMessage.Annotations,
+				ToolCalls:    toolCalls,
+				ExtraContent: message.ChatAssistantMessage.ExtraContent,
 			}
 		}
 	}

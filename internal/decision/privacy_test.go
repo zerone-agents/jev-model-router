@@ -17,12 +17,12 @@ import (
 )
 
 func TestPrivacyClassificationPreservesCompleteRequest(t *testing.T) {
-	raw := json.RawMessage(`{"model":"auto","messages":[{"role":"system","content":"SYSTEM_SECRET"},{"role":"assistant","tool_calls":[{"function":{"arguments":"TOOL_ARGS"}}]},{"role":"tool","content":"TOOL_RESULT"}],"tools":[{"name":"TOOL_DEFINITION"}]}`)
+	raw := json.RawMessage(`{"model":"auto","messages":[{"role":"system","content":"SYSTEM_SECRET"},{"role":"assistant","extra_content":{"google":{"thought_signature":"MESSAGE_SIGNATURE"}},"tool_calls":[{"function":{"arguments":"TOOL_ARGS"},"extra_content":{"google":{"thought_signature":"TOOL_SIGNATURE"}}}]},{"role":"tool","content":"TOOL_RESULT"}],"tools":[{"name":"TOOL_DEFINITION"}]}`)
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		b, _ := io.ReadAll(r.Body)
-		for _, word := range []string{"SYSTEM_SECRET", "TOOL_ARGS", "TOOL_RESULT", "TOOL_DEFINITION"} {
+		for _, word := range []string{"SYSTEM_SECRET", "TOOL_ARGS", "TOOL_RESULT", "TOOL_DEFINITION", "MESSAGE_SIGNATURE", "TOOL_SIGNATURE"} {
 			if !strings.Contains(string(b), word) {
 				t.Errorf("missing %s", word)
 			}
@@ -43,7 +43,11 @@ func TestPrivacyClassificationFailsClosedBeforeInvocation(t *testing.T) {
 	defer server.Close()
 	classifier := NewPrivacyClassifier(server.Client(), func(string) ([]byte, error) { return []byte("key"), nil }, DefaultBudget())
 	cfg := routing.DecisionConfig{BaseURL: server.URL, Model: "local", Location: "local"}
-	for _, raw := range []json.RawMessage{json.RawMessage(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/image"}}]}]}`), json.RawMessage(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 40000) + `"}]}`)} {
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/image"}}]}]}`),
+		json.RawMessage(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", 40000) + `"}]}`),
+		json.RawMessage(`{"messages":[{"role":"assistant","content":"answer","extra_content":{"google":{"thought_signature":"` + strings.Repeat("x", 40000) + `"}}}]}`),
+	} {
 		got, err := classifier.Classify(context.Background(), cfg, "classify", raw)
 		if err != nil || got.Outcome != routing.PrivacyUncertain || got.Invoked {
 			t.Fatalf("got %+v, err %v", got, err)

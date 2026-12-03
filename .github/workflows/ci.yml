@@ -17,7 +17,7 @@ jobs:
       - name: Check formatting
         run: |
           files=$(git ls-files -z '*.go' ':!:third_party/bifrost-core/**' | xargs -0 gofmt -l)
-          patched=$(gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test,proxy_connect_test}.go)
+          patched=$(gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test,proxy_connect_test}.go third_party/bifrost-core/schemas/chatcompletions.go third_party/bifrost-core/providers/openai/{types,utils,openai,extra_content_test}.go)
           if [ -n "$files" ] || [ -n "$patched" ]; then
             printf '%s\n' "$files" "$patched"
             exit 1
@@ -37,9 +37,9 @@ jobs:
       - run: go test -race ./... -count=1
       - name: Verify patched Bifrost source
         run: python3 scripts/verify-bifrost-snapshot.py
-      - name: Test patched Bifrost transport
+      - name: Test patched Bifrost transport and Chat metadata
         working-directory: third_party/bifrost-core
-        run: go test -race ./providers/utils -count=1
+        run: go test -race ./providers/utils ./providers/openai -count=1
       - run: go vet ./...
       - run: go build -o /tmp/jev-router ./cmd/jev-router
   dashboard:

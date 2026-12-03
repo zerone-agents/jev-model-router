@@ -95,7 +95,7 @@ func ValidateRequest(r Request) error {
 				pending[c.ID] = true
 			}
 		}
-		if len(m.Content) == 0 && len(m.ToolCalls) == 0 {
+		if len(m.Content) == 0 && len(m.ToolCalls) == 0 && m.ExtraContent == nil {
 			return Fail("invalid_request", "message has no content")
 		}
 	}
