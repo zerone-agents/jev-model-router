@@ -268,14 +268,16 @@ function Editor(props: Props & { initial: Snapshot }) {
             <span className="read-only">
               {text(lang, "Other tags:", "其他标签：")}
             </span>
-            {Object.entries(snapshot.model.capabilities).map(([k, v]) => (
-              <span className="badge" key={k}>
-                {k}:{" "}
-                {typeof v === "object" && v !== null
-                  ? JSON.stringify(v)
-                  : String(v)}
-              </span>
-            ))}
+            {Object.entries(snapshot.model.capabilities)
+              .filter(([key]) => key !== "reasoning")
+              .map(([k, v]) => (
+                <span className="badge" key={k}>
+                  {k}:{" "}
+                  {typeof v === "object" && v !== null
+                    ? JSON.stringify(v)
+                    : String(v)}
+                </span>
+              ))}
           </div>
           <p className="read-only">
             {text(

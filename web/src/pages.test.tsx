@@ -312,7 +312,7 @@ it("searches while typing and expands and highlights matching descriptions", asy
   await waitFor(() => expect(document.querySelector("mark")).toBeNull());
 });
 
-it("shows reasoning combinations in model details without losing false", async () => {
+it("shows effort badges without duplicating reasoning in other tags", async () => {
   const { ModelEditor } = await import("./editors");
   render(
     <ModelEditor
@@ -327,6 +327,7 @@ it("shows reasoning combinations in model details without losing false", async (
           automatic_effort_levels: ["high"],
           enabled: true,
           capabilities: {
+            tools: false,
             reasoning: [
               { enable_thinking: false },
               { reasoning_effort: "high" },
@@ -340,12 +341,8 @@ it("shows reasoning combinations in model details without losing false", async (
       onDirty={() => {}}
     />,
   );
-  expect(
-    await screen.findByText(
-      'reasoning: [{"enable_thinking":false},{"reasoning_effort":"high"}]',
-    ),
-  ).toBeInTheDocument();
-  expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument();
+  expect(await screen.findByText("tools: false")).toBeInTheDocument();
+  expect(screen.queryByText(/^reasoning:/)).not.toBeInTheDocument();
   expect(screen.getByText("high", { selector: ".effort-tags .badge" })).toBeInTheDocument();
 });
 
