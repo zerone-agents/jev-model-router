@@ -188,9 +188,10 @@
                 "type": "string",
                 "enum": [
                   "top_level",
-                  "chat_template_kwargs"
+                  "chat_template_kwargs",
+                  "always_on"
                 ],
-                "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+                "description": "OpenAI-compatible upstream thinking mode. Omitted uses chat_template_kwargs. always_on declares that every model on this provider always reasons: enabled thinking is implicit, disabled thinking and reasoning_effort none are rejected, positive effort is preserved, and omitted effort uses the upstream default. Only valid with openai protocol."
               },
               "protocol": {
                 "type": "string",
@@ -216,7 +217,24 @@
               "base_url",
               "secret_ref"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "required": [
+                "thinking_format"
+              ],
+              "properties": {
+                "thinking_format": {
+                  "const": "always_on"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "protocol": {
+                  "const": "openai"
+                }
+              }
+            }
           }
         },
         "next_cursor": {
@@ -287,9 +305,10 @@
               "type": "string",
               "enum": [
                 "top_level",
-                "chat_template_kwargs"
+                "chat_template_kwargs",
+                "always_on"
               ],
-              "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+              "description": "OpenAI-compatible upstream thinking mode. Omitted uses chat_template_kwargs. always_on declares that every model on this provider always reasons: enabled thinking is implicit, disabled thinking and reasoning_effort none are rejected, positive effort is preserved, and omitted effort uses the upstream default. Only valid with openai protocol."
             },
             "protocol": {
               "type": "string",
@@ -315,7 +334,24 @@
             "base_url",
             "secret_ref"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "if": {
+            "required": [
+              "thinking_format"
+            ],
+            "properties": {
+              "thinking_format": {
+                "const": "always_on"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "const": "openai"
+              }
+            }
+          }
         },
         "api_key_masked": {
           "type": [
@@ -383,9 +419,10 @@
           "type": "string",
           "enum": [
             "top_level",
-            "chat_template_kwargs"
+            "chat_template_kwargs",
+            "always_on"
           ],
-          "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+          "description": "OpenAI-compatible upstream thinking mode. Omitted uses chat_template_kwargs. always_on declares that every model on this provider always reasons: enabled thinking is implicit, disabled thinking and reasoning_effort none are rejected, positive effort is preserved, and omitted effort uses the upstream default. Only valid with openai protocol."
         },
         "protocol": {
           "type": "string",
@@ -422,7 +459,24 @@
             "secret_ref"
           ]
         }
-      ]
+      ],
+      "if": {
+        "required": [
+          "thinking_format"
+        ],
+        "properties": {
+          "thinking_format": {
+            "const": "always_on"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "protocol": {
+            "const": "openai"
+          }
+        }
+      }
     },
     "output_schema": {
       "type": "object",
@@ -456,9 +510,10 @@
               "type": "string",
               "enum": [
                 "top_level",
-                "chat_template_kwargs"
+                "chat_template_kwargs",
+                "always_on"
               ],
-              "description": "OpenAI-compatible upstream thinking switch format. Omitted uses chat_template_kwargs."
+              "description": "OpenAI-compatible upstream thinking mode. Omitted uses chat_template_kwargs. always_on declares that every model on this provider always reasons: enabled thinking is implicit, disabled thinking and reasoning_effort none are rejected, positive effort is preserved, and omitted effort uses the upstream default. Only valid with openai protocol."
             },
             "protocol": {
               "type": "string",
@@ -484,7 +539,24 @@
             "base_url",
             "secret_ref"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "if": {
+            "required": [
+              "thinking_format"
+            ],
+            "properties": {
+              "thinking_format": {
+                "const": "always_on"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocol": {
+                "const": "openai"
+              }
+            }
+          }
         }
       },
       "required": [

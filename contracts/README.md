@@ -106,7 +106,28 @@ Login exchanges Settings Bearer plus an empty JSON object for an HttpOnly cookie
 
 ## Reasoning controls and model capabilities
 
-`chat.json` and `route.inspect` validate formats and values of `chat_template_kwargs.enable_thinking` and `reasoning_effort`, rejecting unknown template fields. With an explicit model, valid controls pass unchanged to OpenAI-compatible upstreams without requiring matching capability declarations. Native Anthropic maps thinking/effort through normalization rules and rejects combinations that cannot be preserved; see the [compatibility matrix](../docs/compatibility.md#openai-clients-with-native-anthropic-upstream-50). The upstream decides model support. Explicit failures do not remove parameters, downgrade effort or switch models.
+`chat.json` and `route.inspect` validate formats and values of `chat_template_kwargs.enable_thinking` and `reasoning_effort`, rejecting unknown template fields. With an explicit model, valid controls use the provider's configured thinking encoding without requiring matching capability declarations; see [provider thinking configuration](#provider-thinking-configuration). Native Anthropic maps thinking/effort through normalization rules and rejects combinations that cannot be preserved; see the [compatibility matrix](../docs/compatibility.md#openai-clients-with-native-anthropic-upstream-50). The upstream decides model support. Explicit failures do not remove parameters, downgrade effort or switch models.
+
+### Provider thinking configuration
+
+`providers.put` accepts `thinking_format` for OpenAI-compatible upstreams.
+Omission or `chat_template_kwargs` uses the nested thinking switch; `top_level`
+sends the same boolean as `enable_thinking`. Omission on replacement resets to
+the nested encoding, so preserve the field when updating other provider settings.
+
+`always_on` is an administrator declaration that every model served by this
+provider always reasons. It requires `protocol: openai` (or omitted protocol).
+Enabled thinking is implicit: the adapter sends no thinking switch and retains
+any positive `reasoning_effort`. Omitted effort remains omitted, preserving the
+upstream default. Disabled thinking and `reasoning_effort: none` are rejected
+before generation; neither is silently changed to enabled thinking. The policy
+also applies when native Messages adaptive thinking is converted to Chat.
+No vendor, endpoint or model name automatically enables this behavior.
+
+The shared check applies to inspection and generation. Provider get/list/put
+results expose the configured mode; replacement writes retain credentials using
+the existing opaque `secret_ref`. Saving the declaration does not prove that all
+upstream models satisfy it; validate the intended models through JSON and SSE.
 
 For Auto, `capabilities.reasoning` supplies the supported levels used for automatic effort adaptation. Auto rejects manual effort, disabled thinking and fixed budgets before external calls; enabled/adaptive thinking remains subject to adapter support. See [Automatic task effort](#automatic-task-effort) for derivation, singleton behavior and upgrade rules. Chat JSON/SSE preserves textual reasoning_content and permits assistant-history replay. Google thought signatures use the narrow extension below; other signed/encrypted Chat reasoning formats remain unsupported.
 

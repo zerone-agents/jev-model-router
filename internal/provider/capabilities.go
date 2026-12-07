@@ -47,7 +47,9 @@ func encodeOpenAI(ctx *schemas.BifrostContext, target routing.Target, r routing.
 			req.Params.ExtraParams[key] = value
 		}
 	}
-	formatThinkingOption(req.Params.ExtraParams, target.Provider)
+	if err := formatThinkingOption(req.Params.ExtraParams, target.Provider); err != nil {
+		return nil, err
+	}
 	ctx.SetValue(schemas.BifrostContextKeyPassthroughExtraParams, true)
 	return req, nil
 }
@@ -91,7 +93,9 @@ func checkWire(target routing.Target, r routing.Request) error {
 	var a, b map[string]any
 	json.Unmarshal(before, &a)
 	json.Unmarshal(after, &b)
-	formatThinkingOption(a, target.Provider)
+	if err := formatThinkingOption(a, target.Provider); err != nil {
+		return err
+	}
 	normalizeToolHistory(a)
 	normalizeToolHistory(b)
 	delete(a, "model")
@@ -156,12 +160,21 @@ func PrepareCheck(r routing.Request) func(routing.Target) error {
 	}
 }
 
-func formatThinkingOption(fields map[string]any, provider routing.Provider) {
-	if provider.ThinkingFormat != "top_level" {
-		return
-	}
-	if knobs, ok := fields["chat_template_kwargs"].(map[string]any); ok {
-		fields["enable_thinking"] = knobs["enable_thinking"]
+func formatThinkingOption(fields map[string]any, provider routing.Provider) error {
+	knobs, hasThinking := fields["chat_template_kwargs"].(map[string]any)
+	switch provider.ThinkingFormat {
+	case "always_on":
+		// The administrator declares this upstream always reasons, so enabling
+		// it needs no wire switch. Disabling cannot be represented faithfully.
+		if fields["reasoning_effort"] == "none" || (hasThinking && knobs["enable_thinking"] == false) {
+			return routing.Fail("unsupported_request", "configured provider cannot disable thinking")
+		}
 		delete(fields, "chat_template_kwargs")
+	case "top_level":
+		if hasThinking {
+			fields["enable_thinking"] = knobs["enable_thinking"]
+			delete(fields, "chat_template_kwargs")
+		}
 	}
+	return nil
 }

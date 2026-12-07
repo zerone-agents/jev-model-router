@@ -105,6 +105,29 @@ Quickstart uses `env:JEV_ROUTER_ENCRYPTION_KEY`; generate the value once with `o
 
 Key revisions are retained so captured request snapshots and successful idempotent receipts remain valid. Deleting a provider does not erase historical ciphertext or revoke upstream keys; revoke at the supplier for emergency response. Credential history garbage collection is deferred. Encryption protects a database-only leak, not a compromised running server with access to the master key. Keep TLS termination and proxy request-body logging configured accordingly. Neither requests nor keys belong in logs.
 
+## Provider thinking mode
+
+Discover the deployed `providers.put` schema before configuring `thinking_format`.
+Use `top_level` for an upstream that expects boolean `enable_thinking`, or
+`chat_template_kwargs` for one that expects the nested boolean. Omission uses
+the nested encoding, including on replacement writes.
+
+Use `always_on` only after confirming that every model on the provider always
+reasons, such as a provider dedicated to Gemini 3/4. This mode requires the
+OpenAI-compatible protocol. Enabled thinking sends no boolean switch; a positive
+`reasoning_effort` is preserved, and omitted effort uses the upstream default.
+Requests to disable thinking are rejected before generation. A provider mixing
+models with different thinking behavior needs separate provider configurations.
+See the [thinking contract](../contracts/README.md#provider-thinking-configuration).
+
+Read `providers.get`, retain the complete writable resource and its opaque
+`secret_ref`, then set `thinking_format: "always_on"`. Submit `providers.put`
+with the current version and an idempotency key. Read back and compare the mode,
+credential reference, endpoint, protocol, proxy and other compatibility settings.
+Preserve this field on later replacement writes. With authorization to generate,
+verify enabled-thinking requests through the intended JSON and SSE client paths;
+a saved declaration or a basic connection test is not that verification.
+
 ## Provider egress proxy
 
 Use an explicit per-provider `proxy_url` when a generation API needs a different
