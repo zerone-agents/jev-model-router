@@ -265,4 +265,11 @@ alias for `chat_template_kwargs.enable_thinking`. Both may be supplied if
 their values agree. An OpenAI-compatible provider's `thinking_format`
 selects outbound encoding: `top_level` for Alibaba Model Studio or
 `chat_template_kwargs` for vLLM. Omission preserves nested encoding.
-Anthropic upstream encoding uses its existing native thinking mapping.
+For an OpenAI-compatible provider whose models always reason, an administrator
+can declare `always_on`: enabled thinking needs no outgoing switch, positive
+effort remains unchanged, and omitted effort uses the upstream default. Disabled
+thinking and effort `none` fail before generation. This also covers native
+Messages adaptive thinking converted to Chat. The declaration is not inferred
+from vendor or model names and is rejected for native Anthropic providers.
+Other Anthropic upstream settings retain their existing native thinking mapping.
+See the [configuration workflow](configuration.md#provider-thinking-mode).

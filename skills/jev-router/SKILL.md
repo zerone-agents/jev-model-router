@@ -81,9 +81,20 @@ With privacy routing disabled, conversation text may go to the configured decisi
 
 ## Reasoning controls
 
-Discover the current `models.put` and `route.inspect` schemas first. Chat requests support `chat_template_kwargs: {"enable_thinking": true|false}` and `reasoning_effort`; template kwargs cannot contain arbitrary provider overrides. SDK `thinking: {type: "enabled"}` becomes `chat_template_kwargs.enable_thinking=true` on the wire.
+Discover the current `models.put` and `route.inspect` schemas first. Chat requests support `chat_template_kwargs: {"enable_thinking": true|false}` and `reasoning_effort`; template kwargs cannot contain arbitrary provider overrides. SDK `thinking: {type: "enabled"}` becomes `chat_template_kwargs.enable_thinking=true` on the wire. Top-level `enable_thinking` is an alias; when both spellings are present, their booleans must agree.
 
-For explicit models, valid thinking and effort controls are forwarded to OpenAI-compatible upstreams without requiring matching `capabilities.reasoning` declarations; the upstream determines support. Auto uses these declarations for automatic effort and rejects manual effort, disabled thinking and fixed budgets. Use an explicit model when you need these controls. See [Configure automatic effort](#configure-automatic-effort).
+For explicit models, valid thinking and effort controls use the configured provider encoding without requiring matching `capabilities.reasoning` declarations; the upstream determines support. Auto uses these declarations for automatic effort and rejects manual effort, disabled thinking and fixed budgets. Use an explicit model when you need these controls. See [Configure automatic effort](#configure-automatic-effort).
+
+When an upstream rejects the thinking switch, discover `providers.put` and read
+the [provider thinking workflow](../../docs/configuration.md#provider-thinking-mode).
+Use `top_level` for boolean `enable_thinking`, or `chat_template_kwargs` for the
+nested switch. Use `always_on` only for an OpenAI-compatible provider whose every
+model always reasons. It preserves positive effort and the upstream default when
+effort is omitted, accepts enabled thinking without sending a switch, and rejects
+disabled thinking. Read, replace and read back the complete provider resource,
+preserving its opaque credential reference and unrelated settings. Omission on
+replacement resets to nested encoding. Verify the intended JSON/SSE client paths;
+configuration success alone does not prove compatibility.
 
 Validate the actual endpoint/model in JSON and SSE. Chat inspection shares generation checks; native Messages requires full execution checks. Output limits remain independent. Explicit controls are never silently dropped or downgraded, and explicit requests never switch models. Responses preserve text `reasoning_content`, including thinking-only SSE events; OpenAI-compatible history can replay this text. Native signed-tool responses have only the narrow BigModel exception below; encrypted reasoning remains unsupported.
 
@@ -342,9 +353,3 @@ Failure capture exports may include confidential original request bodies
 under `original_requests`. Decode `bytes_base64` for byte-exact inspection
 and check each body's state before using it. Treat exports as sensitive and
 avoid printing or sharing original payloads unless authorized.
-
-For OpenAI-compatible provider endpoints, `providers.put` accepts optional
-`thinking_format`. Use `top_level` for Alibaba Model Studio endpoints that
-expect `enable_thinking`, and `chat_template_kwargs` for vLLM. Omission
-preserves nested outbound encoding. Chat accepts either boolean spelling
-and rejects conflicting aliases.
