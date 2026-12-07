@@ -76,6 +76,13 @@ Only one balanced prompt template is provided. Descriptions express task special
 
 `transport/http` preserves compatible `/v1/chat/completions` and `/v1/models` formats. SSE retains tool-call deltas, usage and errors without exposing internal SDK metadata as protocol fields. Cancellation propagates to decision and generation services. A started stream never appends output from another model.
 
+The provider adapter repairs missing OpenAI-compatible stream tool indexes using
+call IDs scoped to each choice and request. Bifrost retains whether an index was
+present; the Router assigns missing indexes before Chat output or Messages
+conversion. Explicit indexes and opaque signatures are preserved. Conflicting or
+ambiguous identities fail explicitly. State is bounded by the
+[Chat streaming contract](../contracts/README.md#google-thought-signatures-in-chat).
+
 `/v1/messages` shares the `inference` configuration snapshot, planning timing and record lifecycle. PreparedMessages stores immutable native JSON and selects Bifrost Chat conversion or native passthrough per target. The native path changes only model and bypasses Chat/Responses conversion. A separate decision projection excludes thinking, signatures, redacted content, tool arguments/results and image content/addresses; full request capacity estimates still count them. `PlanPreparedWithEstimate` performs target checks before capacity filtering and Jev without modifying the shared Planner.
 
 Messages accepts inference `x-api-key` or Bearer credentials; when both are supplied they must identify the same principal and role. Error encoding covers authentication, pre-stream JSON and in-stream errors. request-id and X-Request-ID contain the same Router ID. Native targets retain thinking budgets, signatures/redacted blocks, cache, usage and stop semantics; OpenAI-converted targets retain their existing restrictions. Native SSE reads are bounded before parsing, and message_stop waits for clean EOF. max_tokens allows only a valid unfinished object prefix in the final tool block; the router does not complete, execute or retry it. See the [compatibility matrix](compatibility.md#native-messages-clients-with-native-anthropic-upstream-51).

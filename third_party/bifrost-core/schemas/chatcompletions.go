@@ -1721,10 +1721,35 @@ type ChatAssistantMessageAnnotationCitation struct {
 // forwarded verbatim through any proxy/gateway layer without loss.
 type ChatAssistantMessageToolCall struct {
 	Index        uint16                               `json:"index"`
+	IndexPresent bool                                 `json:"-"` // Distinguish omitted streaming indexes from explicit zero without changing the wire format.
 	Type         *string                              `json:"type,omitempty"`
 	ID           *string                              `json:"id,omitempty"`
 	Function     ChatAssistantMessageToolCallFunction `json:"function"`
 	ExtraContent json.RawMessage                      `json:"extra_content,omitempty"`
+}
+
+// UnmarshalJSON keeps index presence separate from its numeric zero value. The
+// adapter can then assign identities to index-less upstream tool fragments.
+func (t *ChatAssistantMessageToolCall) UnmarshalJSON(data []byte) error {
+	type plain ChatAssistantMessageToolCall
+	var value plain
+	decoded := struct {
+		*plain
+		Index json.RawMessage `json:"index"`
+	}{plain: &value}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Index != nil {
+		// Keep the existing null-as-zero behavior, but treat null as supplied:
+		// it must not silently opt into missing-index recovery.
+		if err := json.Unmarshal(decoded.Index, &value.Index); err != nil {
+			return err
+		}
+		value.IndexPresent = true
+	}
+	*t = ChatAssistantMessageToolCall(value)
+	return nil
 }
 
 // ChatAssistantMessageToolCallFunction represents a call to a function.

@@ -31,23 +31,24 @@ const maxMessagesStreamBytes int64 = 16 << 20
 const maxMessagesStreamFrames = 65536
 
 type messagesStream struct {
-	ctx        *schemas.BifrostContext
-	ch         chan *schemas.BifrostStreamChunk
-	state      *schemas.ChatToResponsesStreamState
-	release    func()
-	once       sync.Once
-	queue      []MessageEvent
-	tail       []*anthropic.AnthropicStreamEvent
-	usage      *routing.Usage
-	finish     *string
-	stopString *string
-	model      string
-	stops      bool
-	ended      bool
-	tools      map[int]*toolFragments
-	byteLimit  int64
-	bytes      int64
-	frames     int
+	toolIndexes toolCallIndexes
+	ctx         *schemas.BifrostContext
+	ch          chan *schemas.BifrostStreamChunk
+	state       *schemas.ChatToResponsesStreamState
+	release     func()
+	once        sync.Once
+	queue       []MessageEvent
+	tail        []*anthropic.AnthropicStreamEvent
+	usage       *routing.Usage
+	finish      *string
+	stopString  *string
+	model       string
+	stops       bool
+	ended       bool
+	tools       map[int]*toolFragments
+	byteLimit   int64
+	bytes       int64
+	frames      int
 }
 
 func (g *bifrostGenerator) streamMessages(ctx context.Context, t routing.Target, p *PreparedMessages) (MessageStream, error) {
@@ -153,6 +154,9 @@ func (s *messagesStream) Next(ctx context.Context) (MessageEvent, error) {
 			return MessageEvent{}, routing.TemporaryUpstream(routing.Fail("upstream_error", "invalid stream event"))
 		}
 		if err := checkThoughtSignatures(r, true); err != nil {
+			return MessageEvent{}, err
+		}
+		if err := s.toolIndexes.normalize(r); err != nil {
 			return MessageEvent{}, err
 		}
 		if captured, ok := r.ExtraFields.RawResponse.(string); ok && int64(len(captured)) > s.byteLimit {

@@ -5,5 +5,5 @@
   "sum": "h1:mhj3zQPgPyxU/rnTY2He1RzGONhyhti4fTb6CWTr41s=",
   "go_mod_sum": "h1:bgTt5CsqB7duKiy/pC0uUMTxIRnvjj0t2OvH7Tlvuz0=",
   "selection": "Go source excluding upstream tests; LICENSE, go.mod, go.sum; local patch adds regression tests",
-  "patch_sha256": "8964781f47e945996cd54ad843b1f4f159de51fb8d63263149fad0f54e4ceadf"
+  "patch_sha256": "4b59e0e3abb634ad22040dd0214c293a2960af770cf9b053e5df9e46195450ac"
 }

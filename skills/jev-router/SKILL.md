@@ -98,6 +98,14 @@ configuration success alone does not prove compatibility.
 
 Validate the actual endpoint/model in JSON and SSE. Chat inspection shares generation checks; native Messages requires full execution checks. Output limits remain independent. Explicit controls are never silently dropped or downgraded, and explicit requests never switch models. Responses preserve text `reasoning_content`, including thinking-only SSE events; OpenAI-compatible history can replay this text. Native signed-tool responses have only the narrow BigModel exception below; encrypted reasoning remains unsupported.
 
+When validating parallel tools, check distinct call IDs and indexes, execute each
+tool result against its own ID, and replay signatures at their original call.
+The Router automatically fills missing OpenAI-compatible stream indexes when
+identity is unambiguous; conflicting or ambiguous fragments fail explicitly.
+Follow the [streaming tool compatibility checks](../../docs/compatibility.md#google-openai-compatible-thought-signatures).
+A successful routing record proves stream completion, not client-side tool
+execution; capture the client stream during reproduction if tool execution fails.
+
 ## Anthropic Messages
 
 Configure an official Anthropic SDK with the Router root base URL, inference API key, and `model: "auto"` or an enabled external model ID. `POST /v1/messages` requires `anthropic-version: 2023-06-01` and JSON, and accepts inference `x-api-key` or Bearer. Both headers together must authenticate the same identity and role; settings credentials and dashboard cookies do not authorize inference. Use `max_tokens` within 16–10000000.

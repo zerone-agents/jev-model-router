@@ -148,6 +148,19 @@ unsupported upstream extension shapes fail explicitly rather than being dropped.
 A signature delta commits the stream, preventing Auto from combining it with a
 second model's output.
 
+For OpenAI-compatible streams that omit `tool_calls[].index`, the provider
+adapter assigns stable indexes by call ID within each choice. Explicit indexes
+are preserved and reserved before missing indexes in the same frame are assigned.
+Argument fragments and opaque signatures stay on their original call. A fragment
+without both ID and index can continue only one existing call; conflicting IDs,
+index changes, or ambiguous continuations fail with `upstream_error` rather than
+merging tools. Identity state is limited to 65536 calls and 16 MiB of ID bytes per
+stream. A later explicit index that conflicts with an already emitted assigned
+index fails rather than rewriting earlier output. This recovery also precedes
+unsigned Chat-to-Messages conversion; its
+signature rejection rules remain unchanged. No model allowlist or configuration
+flag is required, and upstream finish reasons are unchanged.
+
 Chat-to-native-Anthropic rejects signed Google history before generation.
 Messages conversion rejects Google-signed OpenAI responses because its native
 signature fields are not equivalent. Use Chat Completions with a stable explicit
