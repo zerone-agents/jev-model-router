@@ -63,6 +63,27 @@ removes unknown fields still breaks continuation even when Router preserves them
 Signed history contributes to the byte estimate and bypasses pure-text calibration;
 Auto does not guarantee continuation on the original upstream model.
 
+Missing OpenAI-compatible stream tool indexes are recovered from stable call IDs,
+so parallel calls to the same function remain separate. Explicit indexes stay
+unchanged. Ambiguous continuations and conflicting identities fail instead of
+combining names, arguments or signatures. An unidentified, index-less fragment
+can continue only one existing call. This also applies to unsigned tools through
+the Messages converter. The adapter does not change upstream finish reasons.
+
+Run the Router/Bifrost regressions and the optional unmodified published Agent SDK
+test against a local synthetic upstream:
+
+```sh
+go test ./internal/provider ./internal/transport/http -run 'ToolIndex|ParallelTool' -count=1
+JEV_TEST_AGENT_SDK_PACKAGE=/path/to/node_modules/@zerone-agent/agent-sdk \
+  go test ./internal/transport/http -run 'PublishedAgentSDKParallelTools' -count=1 -v
+```
+
+The SDK check is skipped unless its package path is supplied. It verifies two
+streaming thinking/high rounds, two tool executions, signature ownership and tool
+result history without a client repair shim. These local fixtures do not establish
+live Google availability or compatibility of other SDK versions.
+
 ## Real-endpoint smoke checks
 
 Official Jev `jev-1.13.0` and Alibaba Cloud `qwen3.8-flash` / `qwen3.8-max` were used to verify multi-candidate selection, generation and record retrieval. Both generation models passed JSON, SSE, tool_choice=auto and tool-history continuation without top-level tools. Provider base_url includes the full compatibility prefix; the adapter appends only `/chat/completions`, with strict JSON/SSE regression tests.

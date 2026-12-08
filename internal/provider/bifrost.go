@@ -172,6 +172,7 @@ func (g *bifrostGenerator) stream(ctx context.Context, t routing.Target, r routi
 }
 
 type stream struct {
+	toolIndexes   toolCallIndexes
 	record        func(int, string, []byte, string)
 	ctx           *schemas.BifrostContext
 	ch            chan *schemas.BifrostStreamChunk
@@ -210,6 +211,9 @@ func (s *stream) Next(ctx context.Context) (routing.Event, error) {
 			failurecapture.RecordSDKHeaders(s.record, chunk.BifrostChatResponse.ExtraFields.ProviderResponseHeaders)
 		}
 		s.reportedUsage = s.reportedUsage || hasReportedUsage(chunk.BifrostChatResponse.ExtraFields.RawResponse)
+		if err := s.toolIndexes.normalize(chunk.BifrostChatResponse); err != nil {
+			return routing.Event{}, err
+		}
 		out, e := completion(chunk.BifrostChatResponse)
 		if !s.reportedUsage {
 			out.Usage = nil

@@ -38,6 +38,13 @@ upstream tool-call and stream-delta fields, this metadata remains opaque JSON;
 the Router owns its narrower public field validation. The dependency does not
 interpret, combine, or rewrite signature values.
 
+Tool-call decoding also retains whether the upstream supplied an `index`,
+separately from its numeric value. The internal presence flag is never serialized
+and does not change the existing wire schema. Router can therefore distinguish
+omitted indexes from explicit zero when assembling streaming tool calls. The
+dependency retains the existing null-as-zero behavior while marking null as
+supplied; it does not infer call identities or move signatures between calls.
+
 Reproduce the snapshot and run its focused regressions:
 
 ```sh
@@ -63,6 +70,12 @@ They cover metadata-only messages and deltas, preservation of unknown nested
 metadata and large JSON integers, and absence of invented metadata on ordinary
 messages. These mock checks establish preservation, not upstream signature
 authenticity or cross-model replay compatibility.
+
+Tool-index regressions cover both JSON decoders, explicit zero and nonzero
+indexes, omitted indexes, reused decode targets, invalid numeric values, and
+actual SSE decoding of parallel calls and argument/signature fragments. They
+verify that internal presence metadata survives parsing without leaking onto
+the wire or altering opaque metadata.
 
 To update, select an immutable upstream module version, regenerate the snapshot
 and patch, and rerun the same transport and Router regressions. Remove the local

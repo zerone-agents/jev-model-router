@@ -17,7 +17,7 @@ jobs:
       - name: Check formatting
         run: |
           files=$(git ls-files -z '*.go' ':!:third_party/bifrost-core/**' | xargs -0 gofmt -l)
-          patched=$(gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test,proxy_connect_test}.go third_party/bifrost-core/schemas/chatcompletions.go third_party/bifrost-core/providers/openai/{types,utils,openai,extra_content_test}.go)
+          patched=$(gofmt -l third_party/bifrost-core/providers/utils/{utils,proxy_context,proxy_config_failure_test,proxy_tls_close_test,proxy_connect_test}.go third_party/bifrost-core/schemas/chatcompletions.go third_party/bifrost-core/providers/openai/{types,utils,openai,extra_content_test,tool_index_test}.go)
           if [ -n "$files" ] || [ -n "$patched" ]; then
             printf '%s\n' "$files" "$patched"
             exit 1
