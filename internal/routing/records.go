@@ -65,8 +65,11 @@ func (r *Recorder) Save(record Record) {
 	r.status.Writes.observe(ctx, err, false)
 }
 
-// RequestSummary retains only bounded text from the last user message. Tool
-// payloads, image URLs and earlier conversation messages are never included.
+const requestSummaryMaxRunes = 500
+
+// RequestSummary retains bounded text from the last user message after removing
+// complete system-reminder blocks. Tool payloads, image URLs and earlier
+// conversation messages are never included. The original request is unchanged.
 func RequestSummary(req Request) string {
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		m := req.Messages[i]
@@ -91,32 +94,69 @@ func RequestSummary(req Request) string {
 				}
 			}
 		}
-		out := make([]rune, 0, 120)
+		text := withoutSystemReminders(strings.Join(texts, "\n"))
+		out := make([]rune, 0, requestSummaryMaxRunes)
 		space := false
-		for _, text := range texts {
-			for _, r := range text {
-				if unicode.IsSpace(r) {
-					space = len(out) > 0
-					continue
-				}
-				if unicode.IsControl(r) {
-					continue
-				}
-				if space {
-					if len(out) == 120 {
-						return string(out)
-					}
-					out = append(out, ' ')
-					space = false
-				}
-				if len(out) == 120 {
-					return strings.TrimSpace(string(out))
-				}
-				out = append(out, r)
+		for _, r := range text {
+			if unicode.IsSpace(r) {
+				space = len(out) > 0
+				continue
 			}
-			space = len(out) > 0
+			if unicode.IsControl(r) {
+				continue
+			}
+			if space {
+				if len(out) == requestSummaryMaxRunes {
+					return string(out)
+				}
+				out = append(out, ' ')
+				space = false
+			}
+			if len(out) == requestSummaryMaxRunes {
+				return strings.TrimSpace(string(out))
+			}
+			out = append(out, r)
 		}
 		return string(out)
 	}
 	return ""
+}
+
+// Only balanced, exact tags mark a removable block. An unmatched opening tag
+// and its remaining text stay literal, including any nested tags, so an ordinary
+// user question mentioning the tag does not lose the rest of its content.
+func withoutSystemReminders(text string) string {
+	const open, close = "<system-reminder>", "</system-reminder>"
+	var out strings.Builder
+	start, blockStart, depth := 0, 0, 0
+	for cursor := 0; cursor < len(text); {
+		next := strings.IndexByte(text[cursor:], '<')
+		if next < 0 {
+			break
+		}
+		cursor += next
+		switch {
+		case strings.HasPrefix(text[cursor:], open):
+			if depth == 0 {
+				blockStart = cursor
+			}
+			depth++
+			cursor += len(open)
+		case depth > 0 && strings.HasPrefix(text[cursor:], close):
+			depth--
+			cursor += len(close)
+			if depth == 0 {
+				out.WriteString(text[start:blockStart])
+				out.WriteByte(' ')
+				start = cursor
+			}
+		default:
+			cursor++
+		}
+	}
+	if start == 0 {
+		return text
+	}
+	out.WriteString(text[start:])
+	return out.String()
 }

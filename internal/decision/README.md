@@ -1,7 +1,20 @@
-# 决策后端
+# Decision backends
 
-负责公共类型化判断契约、Jev HTTP 适配与本地 Laya 适配。归一化错误、实际模型版本和使用量，同时保留后端差异。
+This package owns typed decision requests and the Jev-compatible System One
+adapter used by hosted Jev and local Laya services. It normalizes errors, model
+version and usage while retaining backend-specific limits.
 
-首版直接使用 Jev 原生 `choice` 在候选模型中选择，校验并映射选项 ID；不要求通用 JSON 文本生成，不要求或额外生成自由文本理由。均衡模板只表达选模偏好，原生请求结构由适配器构造。
+Native `choice` answers are validated and mapped to eligible model IDs. The
+balanced template expresses routing preferences; the adapter constructs the
+protocol and the independent model/effort questions. It does not request
+free-form explanations.
 
-精确 Laya 输入预算由本地 Python 服务与预测一起验证；不以字符数假装完整审核，不共享未经校准的 confidence 阈值。当前仅定义目录职责。
+`BuildState` projects conversation context for decisions without modifying the
+generation request. It prioritizes the current query, its continuation and the
+preceding question-and-answer group; older history uses remaining space. See
+[decision context](../../docs/architecture.md#decision-context) for allocation,
+truncation, tool-record boundaries and prompt interpretation.
+
+The local Python service validates exact Laya input limits with inference.
+The Router's serialized-byte heuristic is not an exact tokenizer count, and
+confidence thresholds are not shared across uncalibrated backends.
