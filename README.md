@@ -127,7 +127,7 @@ Add `"stream":true` for SSE. Messages supports configured OpenAI-compatible and 
 - `auto` is a reserved ID. Generation requests are not truncated and parameters are not silently dropped. SDK retries remain disabled; explicit requests never switch models, while Auto may reselect once before semantic output after an eligible generation failure.
 - Jev mode provides no sensitive-data routing guarantee. Conversation text may go to Jev. Image data, tool definitions, tool arguments and tool outputs are excluded; paired tool IDs and names remain.
 - Configuration writes affect new requests immediately. Disabling a model does not revoke snapshots already in use.
-- Records retain routing metadata and up to 120 characters from the latest user message. Default retention is seven days or 100,000 records, whichever limit is reached first. Writes are best effort and degraded status is exposed; these records are not audit logs.
+- Records retain routing metadata and up to 500 Unicode characters from the latest user message after reminder filtering and whitespace normalization; see the [summary contract](contracts/README.md#routing-record-pagination-and-retention). Existing records are not rewritten. Default retention is seven days or 100,000 records, whichever limit is reached first. Writes are best effort and degraded status is exposed; these records are not audit logs.
 
 See the [compatibility matrix](docs/compatibility.md) for supported fields and estimation limits, and the [evaluation guide](docs/evaluation.md) for measuring real-world quality and cost.
 
@@ -183,4 +183,4 @@ go test -race ./... -count=1
 go vet ./...
 ```
 
-Default tests access local mock endpoints. Optional SDK tests require a local SDK installation; explicitly enabled live acceptance tests call paid upstreams and can execute example tools. See [validation scope](docs/compatibility.md#sdk-完整-agent-examples). Start with the [architecture](docs/architecture.md), [management contract](contracts/README.md), and [domain terminology](CONTEXT.md). Local research, implementation specifications, ADRs and per-run acceptance records are excluded from Git by convention.
+Default tests access local mock endpoints. Optional SDK tests require a local SDK installation; explicitly enabled live acceptance tests call paid upstreams and can execute example tools. See [validation scope](docs/compatibility.md#sdk-%E5%AE%8C%E6%95%B4-agent-examples). Start with the [architecture](docs/architecture.md), [management contract](contracts/README.md), and [domain terminology](CONTEXT.md). Local research, implementation specifications, ADRs and per-run acceptance records are excluded from Git by convention.

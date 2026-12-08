@@ -455,8 +455,8 @@ export function Records(props: PageProps) {
         title={text(lang, "Routing records", "路由记录")}
         description={text(
           lang,
-          "Request excerpts and selection timing. Up to 120 characters of user text are retained.",
-          "查看请求摘要与选模耗时，最多保留 120 字的用户消息文本。",
+          "Request excerpts and selection timing. Up to 500 characters from the latest user message are retained.",
+          "查看请求摘要与选模耗时，最多保留最后一条用户消息的 500 字文本。",
         )}
       >
         <button

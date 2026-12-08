@@ -64,7 +64,7 @@ The product uses one Go module. A repository-local Bifrost dependency snapshot h
 
 Each initial `auto` request selects independently, without caching or model stickiness. No candidates produces an error; one candidate skips model selection but may still need an automatic effort decision; multiple candidates use native Jev `choice`, strictly validated and mapped to model IDs by the adapter. The implementation neither requires nor generates natural-language reasons. It distinguishes explicit selection, a sole candidate, Jev selection and an estimated-capacity fallback. Probabilities are not converted into explanations. Editable prompts govern preferences; the adapter owns native protocol construction and candidate boundaries.
 
-Model-selection input retains all eligible candidates and structured request requirements. Candidate descriptions have save-time length limits. The latest user request has priority over bounded reference history and system excerpts. Selection receives no tool definitions. Tool history retains only call IDs, tool names, and result associations. Arguments, outputs, and incidental execution text are excluded. Generation requests retain the complete original content. Selection fails when fixed metadata and the minimum current request exceed the decision budget. Requests that need no model or effort decision bypass selection budgeting and still apply generation capacity rules. The separate privacy decision evaluates the full supported input and treats unsupported or oversized input as uncertain.
+Model-selection input retains all eligible candidates and structured request requirements. Candidate descriptions have save-time length limits. The latest user request, its current-turn continuation and the immediately preceding question-and-answer group share priority over older history; bounded system excerpts provide applicable requirements. See [decision context](#decision-context) for allocation and omission rules. Selection receives no tool definitions. Tool history retains only call IDs, tool names, and result associations. Arguments, outputs, and incidental execution text are excluded. Generation requests retain the complete original content. Selection fails when fixed metadata and the minimum current request exceed the decision budget. Requests that need no model or effort decision bypass selection budgeting and still apply generation capacity rules. The separate privacy decision evaluates the full supported input and treats unsupported or oversized input as uncertain.
 
 Capacity checks use optional per-model calibration bound to provider/upstream, effective endpoint/protocol, estimator version and text-only evidence. The shared planner applies it to heuristic input before adding output reserve; uncovered input uses the base estimate for the entire request. See [context calibration](context-calibration.md) for activation gates and lifecycle. Capacity checks use reliable exact counts when available; otherwise they estimate semantic text, structured content, images and framing separately, add the output reserve once, and disclose the limitations. Preflight checks do not guarantee upstream acceptance. If every eligible auto candidate exceeds capacity only under an inexact estimate, the largest-context model is retained as a fallback. A sole largest model skips model selection but may still need an automatic effort decision; ties go to Jev once. The path is marked context_estimate_fallback. Other capability constraints remain enforced. Explicit models skip local capacity estimates, delegate capacity to the upstream and never switch. An upstream context-limit error fails explicitly without truncating generation input or changing models. This initial estimation policy does not replace future Laya validation of sensitive-input completeness.
 
@@ -131,7 +131,7 @@ Writes use global `expected_version`. The mutation, version increment and idempo
 
 SQLite stores configuration metadata and limited user-text summaries, not full conversations. Credentials support external env:/file: references or managed writes through the API. A separately deployed master key encrypts managed credentials with AES-256-GCM. Immutable revisions bind to a provider or independent decision-backend identity; reads return references and masked status. Ciphertext, configuration and idempotent receipts commit together. Rotation preserves old references for in-flight requests. Historical ciphertext is not yet collected; master-key rotation needs separate implementation. Phase two adds session state, per-session serialization within one instance and persistent local locks. Initial independent auto requests have no session locks. Transactions remain short and never span model network calls; cross-replica locks and storage scaling require separate design.
 
-Routing records default to seven days and at most 100,000 entries, both configurable, evicting oldest entries when exceeded. They contain model ID, configuration version, selection path, selection latency and outcome, plus at most 120 characters from the final user message. They exclude generation latency, full conversations, tool arguments/outputs, image addresses and free-form decision reasons. Initial Jev provides no natural-language reason, and inspection fabricates none. Recording is best effort: failures do not block inference but must surface warnings and degraded status. Configuration-write failures still fail explicitly. Records are not a mandatory audit mechanism.
+Routing records default to seven days and at most 100,000 entries, both configurable, evicting oldest entries when exceeded. They contain model ID, configuration version, selection path, selection latency and outcome, plus at most 500 Unicode characters from the final user message after reminder filtering and whitespace normalization. The [summary contract](../contracts/README.md#routing-record-pagination-and-retention) defines filtering; generation and decision inputs remain intact, and existing records are not rewritten. Records exclude generation latency, full conversations, tool arguments/outputs, image addresses and free-form decision reasons. Initial Jev provides no natural-language reason, and inspection fabricates none. Recording is best effort: failures do not block inference but must surface warnings and degraded status. Configuration-write failures still fail explicitly. Records are not a mandatory audit mechanism.
 
 Route inspection reuses planning without generation or changes to configuration/session locks. Results include configuration version, candidates, decision metadata and state changes execution would cause. Actual execution validates again; inspection is not an authorization token. Capability descriptions disclose possible decision cost and external transmission.
 
@@ -232,14 +232,32 @@ pinned artifacts before offline loading, and rejects inputs that exceed its
 verified context. The Router uses the same `decision.put` capability and does
 not acquire a Python dependency. GPU access is an explicit Compose override.
 
-Model and effort decisions receive the latest user request in
-`current_request`. The decision instructions use `relevant_history` to
-resolve references or continue a task, and `system_constraints` for
-requirements applicable to the current request. System and developer
-messages are bounded excerpts. The decision service interprets their
-relevance. Recent history and constraint excerpts are capped at 10% and 5%
-of the configured decision byte budget respectively. Oversized text is
-truncated on rune boundaries, and older history may be omitted. Generation
-continues to use its original context.
-Standalone greetings without a continuation omit historical and system
-excerpts from selection. Structured request requirements still apply.
+## Decision context
+
+Model and effort decisions receive the latest user message in
+`current_request`. Its assistant/tool continuation and the immediately preceding
+complete question-and-answer group go into `relevant_history`. These recent
+messages share the available decision budget, ahead of older history. They stay
+complete when they fit; otherwise a common rune cap shortens each long text
+independently, preserving its beginning and end while keeping short messages
+intact. This prevents a long current query from consuming the preceding answer's
+entire allowance, or a short confirmation from losing the task it approves.
+
+System/developer excerpts in `system_constraints` remain capped at 5% of the
+decision byte budget and are considered before older groups. Earlier groups then
+use remaining space, considered newest first and presented chronologically.
+History has no separate percentage ceiling. Tool records retain complete call
+identities and result associations; oversized structural metadata can require
+omitting a whole optional group, with `history_omitted` set. Text shortening sets
+`content_truncated`. If current-turn tool metadata cannot fit even without the
+preceding group, the preceding question and answer can still be retained while
+that continuation is omitted. Only fixed metadata plus the minimum current request exceeding
+the total budget causes `budget_exceeded`.
+
+Decision instructions ask the model to interpret confirmations and short
+continuations using the preceding question and answer, and to judge an unrelated
+new task or standalone greeting on its own requirements. No greeting or
+confirmation word list removes context. This is guidance for both model and
+effort selection, without another model call or new configuration. Generation
+continues to receive the complete original request. See the
+[budget configuration](configuration.md#jev-decision-input-budget) for byte limits.

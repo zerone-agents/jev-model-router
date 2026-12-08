@@ -2790,7 +2790,8 @@
               },
               "request_summary": {
                 "type": "string",
-                "maxLength": 120
+                "maxLength": 500,
+                "description": "Up to 500 Unicode characters from the last user message after removing complete <system-reminder>...</system-reminder> blocks and collapsing whitespace. Unmatched tags remain literal. Existing records retain their saved excerpts."
               },
               "attempts": {
                 "type": "array",

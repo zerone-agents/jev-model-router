@@ -13,7 +13,7 @@
 | Read/update routing prompts | Read the current version and save edits; provide one default balanced template |
 | Inspect routing | Return selection without generation or session changes; may call the decision API |
 | Test connectivity | Send a fixed minimal generation request to a specified model, including disabled models; accept no arbitrary conversation, never enable automatically, and disclose cost/data transmission |
-| Query routing records | Return bounded paginated records, including a user-text summary of at most 120 characters, without full conversations or free-form decision reasons |
+| Query routing records | Return bounded paginated records, including a user-text summary of at most 500 Unicode characters, without full conversations or free-form decision reasons |
 
 Initial management capabilities use trusted administrator `settings` credentials. `inference` provides model lists and generation for all enabled models in the instance. These roles separate operations, not mutually untrusted tenants.
 
@@ -53,6 +53,8 @@ Risk is metadata for callers, not a built-in approval engine. Settings users are
 Each runtime capability includes `call.method`, `call.path`, complete `call.schema` and `call.protocol`. schemas/call.json defines the write envelope and validates the boundary; capability input_schema is embedded in call.schema.input. call.protocol documents global-version recovery, successful replay ordering/identity scope/24-hour expiry, failure without key consumption, and shared HTTP/CLI error mappings. Idempotency expiry and server calculations share results.json. Querying one capability schema is sufficient to learn complete call and retry rules.
 
 Prompt lengths consistently use JSON Schema maxLength Unicode character counts, capped at 16384. Full-configuration saves reuse prompt.put validation. Jev serialized-byte budgets are independent: a valid saved prompt may still exceed the multi-candidate decision budget and return budget_exceeded.
+
+Auto generation and `route.inspect` share decision context allocation whenever model or effort selection requires a decision call. The current user message, its continuation and the preceding question-and-answer group take priority over older history; short confirmations are interpreted against that exchange. The shared budget may truncate long text or omit optional groups while preserving tool associations. See [decision context](../docs/architecture.md#decision-context) for allocation and omission rules. This changes neither capability inputs nor the original generation request.
 
 `providers.get` returns read-only endpoint and `api_key_masked`. Keys longer than eight characters expose only the first four plus `***`; shorter keys are fully masked, and unresolved keys return null. Full keys never enter management responses. Masked fields are not configuration inputs.
 
@@ -182,7 +184,11 @@ captures omit them.
 
 `records.list` returns records, total and next_cursor. The default limit is 50, maximum 200. It supports zero-based offset or the existing cursor; nonempty cursor and nonzero offset cannot be mixed. Results follow reverse insertion order. Each query's count and rows share a database snapshot, but new writes/cleanup between pages may change contents; cross-request snapshots are not promised. UI defaults to 20 rows, offers 10/50/100 and page numbers, and returns to the last valid page after cleanup removes later pages.
 
-`decision_ms` covers selection only: validation, filtering and any decision call. It excludes generation time; generation_ms is no longer emitted. `request_summary` extracts text from the last user message locally, collapses whitespace and limits it to 120 Unicode characters without another model call. Missing text and older records omit it. Tool messages, image addresses and earlier messages are excluded. Default retention is seven days and 100000 records, evicting the oldest by insertion order. Startup configuration controls both; see configuration.md.
+`decision_ms` covers selection only: validation, filtering and any decision call. It excludes generation time; generation_ms is no longer emitted.
+
+`request_summary` extracts text from the last user message locally, removes complete blocks delimited by the exact tags `<system-reminder>` and `</system-reminder>` (including nested blocks), collapses whitespace and then limits the result to 500 Unicode characters without another model call. Unmatched opening tags and their following text are preserved. Missing or fully filtered text omits the summary; tool messages, image addresses and earlier messages are excluded. This projection changes neither generation nor decision input. Existing stored summaries remain unchanged, including older records with shorter or missing summaries.
+
+Default retention is seven days and 100000 records, evicting the oldest by insertion order. Startup configuration controls both; see configuration.md.
 
 Optional `route.inspect.context_estimate` returns semantic_bytes_v1 components and total input/output reserve. The context_estimate_fallback path means all eligible auto candidates exceeded estimated capacity and the largest-context fallback was used; it does not establish exact capacity. One largest candidate skips model selection but may still require an effort decision; ties send only those candidates to Jev once. The path remains context_estimate_fallback, retaining complete candidate_ids and decision usage.
 
