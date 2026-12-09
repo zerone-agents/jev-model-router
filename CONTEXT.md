@@ -42,7 +42,7 @@ _Avoid_: Equating these roles with security isolation between mutually untrusted
 **Model Connection Test**: A management operation sending a fixed minimal request to check basic availability. It can test a disabled model and can incur cost and external data transfer.
 _Avoid_: Equating connection success with validation of all declared capabilities, or equating a test with enabling the model.
 
-**Routing Record**: Request-level selection and execution metadata for troubleshooting and evaluation, including at most 500 Unicode characters from the last user message after reminder filtering and whitespace normalization. It excludes full conversations, tool arguments/results, image addresses and free-text decision explanations.
+**Routing Record**: Request-level selection and execution metadata for troubleshooting and evaluation, including at most 500 Unicode characters from the latest user query after skipping reminder-only and tool-result-only user messages, filtering reminders and normalizing whitespace. It excludes full conversations, tool arguments/results, image addresses and free-text decision explanations.
 _Avoid_: Calling best-effort records mandatory auditing.
 
 **Selection Path**: How the model was selected: explicit caller choice, the sole eligible candidate, or the decision backend.

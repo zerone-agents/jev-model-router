@@ -31,7 +31,18 @@ func TestRequestSummary(t *testing.T) {
 		{"reminders between and after text", `{"messages":[{"role":"user","content":"Please<system-reminder>metadata</system-reminder>continue.<system-reminder>more metadata</system-reminder>"}]}`, "Please continue."},
 		{"nested reminders", `{"messages":[{"role":"user","content":"<system-reminder>outer<system-reminder>inner</system-reminder>still outer</system-reminder>可以"}]}`, "可以"},
 		{"reminder across text parts", `{"messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>metadata"},{"type":"text","text":"more metadata</system-reminder>"},{"type":"text","text":"最新请求"}]}]}`, "最新请求"},
-		{"reminder-only latest user", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":"<system-reminder>metadata</system-reminder>"}]}`, ""},
+		{"reminder-only latest user", `{"messages":[{"role":"user","content":"latest query"},{"role":"user","content":"<system-reminder>metadata</system-reminder>"}]}`, "latest query"},
+		{"consecutive reminders retain latest query", `{"messages":[{"role":"user","content":"old query"},{"role":"assistant","content":"old answer"},{"role":"user","content":"latest query"},{"role":"user","content":"<system-reminder>first reminder</system-reminder>"},{"role":"user","content":" \n<system-reminder>outer<system-reminder>nested</system-reminder>reminder</system-reminder>\t"}]}`, "latest query"},
+		{"reminder-only text parts", `{"messages":[{"role":"user","content":"latest query"},{"role":"user","content":[{"type":"text","text":"<system-reminder>metadata"},{"type":"text","text":"more metadata</system-reminder>"}]}]}`, "latest query"},
+		{"tool result continuation", `{"messages":[{"role":"user","content":"latest query"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"secret tool output"}]}]}`, "latest query"},
+		{"tool results and reminder", `{"messages":[{"role":"user","content":"latest query"},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"secret output"},{"type":"image","source":{"data":"secret image"}}]},{"type":"text","text":"<system-reminder>metadata</system-reminder>"},{"type":"tool_result","tool_use_id":"b","content":"more secret output"}]}]}`, "latest query"},
+		{"tool result with new query", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"secret output"},{"type":"text","text":"Actually, do this instead."}]}]}`, "Actually, do this instead."},
+		{"only protocol messages", `{"messages":[{"role":"assistant","content":"not a user query"},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"secret output"}]},{"role":"user","content":"<system-reminder>metadata</system-reminder>"}]}`, ""},
+		{"image and reminder stop fallback", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":[{"type":"text","text":"<system-reminder>metadata</system-reminder>"},{"type":"image_url","image_url":{"url":"https://secret"}}]}]}`, ""},
+		{"native image and tool result stop fallback", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"secret output"},{"type":"image","source":{"data":"secret image"}}]},{"role":"user","content":"<system-reminder>metadata</system-reminder>"}]}`, ""},
+		{"unknown block stops fallback", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":[{"type":"unknown","text":"secret"},{"type":"text","text":"<system-reminder>metadata</system-reminder>"}]}]}`, ""},
+		{"empty user stops fallback", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":" \n\t\u0000"},{"role":"user","content":"<system-reminder>metadata</system-reminder>"}]}`, ""},
+		{"null user stops fallback", `{"messages":[{"role":"user","content":"old query"},{"role":"user","content":null}]}`, ""},
 		{"literal unmatched opening", `{"messages":[{"role":"user","content":"Explain <system-reminder> please."}]}`, "Explain <system-reminder> please."},
 		{"literal unmatched closing", `{"messages":[{"role":"user","content":"Explain </system-reminder> please."}]}`, "Explain </system-reminder> please."},
 		{"unclosed outer reminder", `{"messages":[{"role":"user","content":"<system-reminder>outer<system-reminder>inner</system-reminder> user text"}]}`, "<system-reminder>outer<system-reminder>inner</system-reminder> user text"},
@@ -49,8 +60,14 @@ func TestRequestSummary(t *testing.T) {
 	}
 	text := strings.Repeat("中文😀", 200)
 	content, _ := json.Marshal("<system-reminder>" + strings.Repeat("metadata", 1000) + "</system-reminder>" + text)
-	got := RequestSummary(Request{Messages: []Message{{Role: "user", Content: content}}})
+	req := Request{Messages: []Message{{Role: "user", Content: content}, {Role: "user", Content: json.RawMessage(`"<system-reminder>current todos</system-reminder>"`)}}}
+	before, _ := json.Marshal(req)
+	got := RequestSummary(req)
 	if !utf8.ValidString(got) || utf8.RuneCountInString(got) != 500 || got != string([]rune(text)[:500]) {
 		t.Fatalf("bad truncation: %q", got)
+	}
+	after, _ := json.Marshal(req)
+	if string(before) != string(after) {
+		t.Fatal("summary extraction changed the original request")
 	}
 }

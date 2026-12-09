@@ -496,9 +496,9 @@ func TestMessagesInvalidOutput(t *testing.T) {
 	}
 }
 
-func TestMessagesSummaryOriginalLastUser(t *testing.T) {
+func TestMessagesSummaryOriginalQuery(t *testing.T) {
 	for _, tc := range []struct{ messages, want string }{
-		{`[{"role":"user","content":"earlier secret"},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"tool secret"}]}]`, ""},
+		{`[{"role":"user","content":"Find the daily report"},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"tool secret"}]}]`, "Find the daily report"},
 		{`[{"role":"user","content":"earlier secret"},{"role":"user","content":"latest text"}]`, "latest text"},
 	} {
 		p, err := PrepareMessages(json.RawMessage(`{"model":"auto","max_tokens":1024,"messages":` + tc.messages + `}`))

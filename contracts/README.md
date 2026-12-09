@@ -186,7 +186,9 @@ captures omit them.
 
 `decision_ms` covers selection only: validation, filtering and any decision call. It excludes generation time; generation_ms is no longer emitted.
 
-`request_summary` extracts text from the last user message locally, removes complete blocks delimited by the exact tags `<system-reminder>` and `</system-reminder>` (including nested blocks), collapses whitespace and then limits the result to 500 Unicode characters without another model call. Unmatched opening tags and their following text are preserved. Missing or fully filtered text omits the summary; tool messages, image addresses and earlier messages are excluded. This projection changes neither generation nor decision input. Existing stored summaries remain unchanged, including older records with shorter or missing summaries.
+`request_summary` locates the latest user query locally by scanning messages backward. It skips non-user messages and user messages containing only complete `<system-reminder>...</system-reminder>` blocks and/or `tool_result` blocks, allowing surrounding whitespace. This preserves the query across SDK reminders and Messages tool continuations without including tool-result content.
+
+For the selected user message, extraction removes complete blocks delimited by the exact reminder tags (including nested blocks), collapses whitespace and limits the text to 500 Unicode characters without another model call. Unmatched opening tags and their following text remain literal. An image-containing user message with no remaining text stops the search and omits the summary; it never substitutes an older query. Empty text and unrecognized content without visible text likewise stop the search. If all user messages are skippable, the summary is omitted. Image addresses, tool payloads and other conversation text are excluded. This projection changes neither generation nor decision input. Existing stored summaries remain unchanged, including older records with shorter or missing summaries.
 
 Default retention is seven days and 100000 records, evicting the oldest by insertion order. Startup configuration controls both; see configuration.md.
 
