@@ -186,7 +186,7 @@ Messages→OpenAI differs in thinking budgets, signed history, initial usage, st
 
 Before Bifrost accumulates Messages SSE state, serialized decoded frames are bounded to 16 MiB and 65536 frames; each raw capture is at most 16 MiB. Text, thinking, tool arguments/names and IDs all count. Overflow fails and cancels upstream without truncating into success. Each tool argument is also limited to 1 MiB. These bounds cover accumulated adapter/converter data, not transient allocation while parsing one huge raw SDK frame.
 
-Routing summaries come from the original last Messages user message, not the merged Chat projection; tool-result/image-only messages yield an empty summary. JSON/SSE reject duplicate tool IDs. Parallel calls within one frame enter the converter individually; terminal conversion follows all tool fragments, preserving IDs, indexes and arguments.
+Routing summaries scan the original Messages history, before Chat conversion, for the latest user query. Reminder-only and tool-result-only user messages are skipped; an image-containing user message without remaining text stops the search with an empty summary. See the [summary contract](../contracts/README.md#routing-record-pagination-and-retention) for mixed content and filtering boundaries. JSON/SSE reject duplicate tool IDs. Parallel calls within one frame enter the converter individually; terminal conversion follows all tool fragments, preserving IDs, indexes and arguments.
 
 After text/tools close an SSE thinking block, resumed nonempty thinking causes an in-stream error without message_stop: the converter cannot reopen that block and must not silently discard fragments. Empty thinking deltas do not trigger this failure.
 

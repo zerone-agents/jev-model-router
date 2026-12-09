@@ -2791,7 +2791,7 @@
               "request_summary": {
                 "type": "string",
                 "maxLength": 500,
-                "description": "Up to 500 Unicode characters from the last user message after removing complete <system-reminder>...</system-reminder> blocks and collapsing whitespace. Unmatched tags remain literal. Existing records retain their saved excerpts."
+                "description": "Up to 500 Unicode characters from the latest user query, scanning backward past user messages containing only complete <system-reminder>...</system-reminder> blocks and/or tool_result blocks with optional whitespace. Removes complete reminders and collapses whitespace; unmatched tags remain literal. Messages with images or unrecognized content and no remaining text, and plain empty text, stop the search and omit the summary. Tool payloads and image addresses are excluded. Existing records retain their saved excerpts."
               },
               "attempts": {
                 "type": "array",

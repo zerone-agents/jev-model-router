@@ -261,13 +261,13 @@ func TestMessagesConnectionCapacityMapping(t *testing.T) {
 	}
 }
 
-func TestMessagesRecordLastOriginalUser(t *testing.T) {
+func TestMessagesRecordOriginalQuery(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}`)
 	}))
 	defer s.Close()
 	for _, tc := range []struct{ messages, want string }{
-		{`[{"role":"user","content":"earlier secret"},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"tool secret"}]}]`, ""},
+		{`[{"role":"user","content":"Find the daily report"},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"tool secret"}]}]`, "Find the daily report"},
 		{`[{"role":"user","content":"earlier secret"},{"role":"user","content":"latest text"}]`, "latest text"},
 	} {
 		sink := &captureRecord{}

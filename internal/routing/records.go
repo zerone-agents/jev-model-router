@@ -67,9 +67,10 @@ func (r *Recorder) Save(record Record) {
 
 const requestSummaryMaxRunes = 500
 
-// RequestSummary retains bounded text from the last user message after removing
-// complete system-reminder blocks. Tool payloads, image URLs and earlier
-// conversation messages are never included. The original request is unchanged.
+// RequestSummary retains bounded text from the latest user query, skipping
+// reminder-only and tool-result-only continuations. Other non-text input stops
+// the search so an image request cannot inherit an unrelated earlier query.
+// Tool payloads and image URLs are never included. The request is unchanged.
 func RequestSummary(req Request) string {
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		m := req.Messages[i]
@@ -78,6 +79,7 @@ func RequestSummary(req Request) string {
 		}
 		var texts []string
 		var plain string
+		var hasToolResults, hasOtherContent bool
 		if json.Unmarshal(m.Content, &plain) == nil {
 			texts = []string{plain}
 		} else {
@@ -89,12 +91,18 @@ func RequestSummary(req Request) string {
 				return ""
 			}
 			for _, part := range parts {
-				if part.Type == "text" {
+				switch part.Type {
+				case "text":
 					texts = append(texts, part.Text)
+				case "tool_result":
+					hasToolResults = true
+				default:
+					hasOtherContent = true
 				}
 			}
 		}
-		text := withoutSystemReminders(strings.Join(texts, "\n"))
+		original := strings.Join(texts, "\n")
+		text := withoutSystemReminders(original)
 		out := make([]rune, 0, requestSummaryMaxRunes)
 		space := false
 		for _, r := range text {
@@ -116,6 +124,9 @@ func RequestSummary(req Request) string {
 				return strings.TrimSpace(string(out))
 			}
 			out = append(out, r)
+		}
+		if len(out) == 0 && !hasOtherContent && (hasToolResults || text != original) {
+			continue
 		}
 		return string(out)
 	}
