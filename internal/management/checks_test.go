@@ -19,14 +19,17 @@ func (m *memoryStore) Apply(context.Context, string, management.Call, func(routi
 	panic("unexpected mutation")
 }
 
-type generator struct{ calls int }
+type generator struct {
+	calls int
+	err   error
+}
 
 func (g *generator) Complete(_ context.Context, _ routing.Target, r routing.Request) (routing.Completion, error) {
 	g.calls++
 	if string(r.Messages[0].Content) != `"Reply OK."` || string(r.Options["max_completion_tokens"]) != "16" {
 		panic("not fixed probe")
 	}
-	return routing.Completion{}, nil
+	return routing.Completion{}, g.err
 }
 func (g *generator) Stream(context.Context, routing.Target, routing.Request) (routing.EventStream, error) {
 	panic("stream probe")
@@ -47,6 +50,36 @@ func TestSettingsCanTestDisabledButNotChat(t *testing.T) {
 	_, e = service.Execute(context.Background(), "settings", management.Call{CapabilityID: "models.test", Input: json.RawMessage(`{"id":"m","messages":[]}`)})
 	if e == nil || g.calls != 1 {
 		t.Fatal("arbitrary probe accepted")
+	}
+}
+
+func TestModelProbePreservesSafeDiagnostics(t *testing.T) {
+	c, store, g := checksFixture()
+	g.err = &routing.UpstreamError{Status: 403, ReportedCode: "permission_denied_error", Details: routing.SanitizeUpstream(`{"error":{"type":"permission_denied_error","message":"Subscription access denied","api_key":"sk-test-secret","request":{"messages":["private request"]}}}`)}
+	service := management.New(store, nil)
+	c.Register(service)
+	r, err := service.Execute(context.Background(), "settings", management.Call{CapabilityID: "models.test", Input: json.RawMessage(`{"id":"m"}`)})
+	if err != nil || !r.OK {
+		t.Fatalf("probe failure changed operation semantics: %+v %v", r, err)
+	}
+	var data struct {
+		OK         bool
+		Error      *management.Error
+		Diagnostic *routing.Diagnostic
+	}
+	if err := json.Unmarshal(r.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.OK || data.Error == nil || data.Error.Code != "upstream_error" || data.Diagnostic == nil || data.Diagnostic.Code != "upstream_permission" || data.Diagnostic.UpstreamStatus != 403 || data.Diagnostic.UpstreamError == nil {
+		t.Fatalf("missing probe diagnostic: %s", r.Data)
+	}
+	if !strings.Contains(string(r.Data), "Subscription access denied") || strings.Contains(string(r.Data), "sk-test-secret") || strings.Contains(string(r.Data), "private request") {
+		t.Fatalf("unsafe or missing details: %s", r.Data)
+	}
+	g.err = nil
+	r, err = service.Execute(context.Background(), "settings", management.Call{CapabilityID: "models.test", Input: json.RawMessage(`{"id":"m"}`)})
+	if err != nil || strings.Contains(string(r.Data), "diagnostic") || store.s.Version != 1 || store.s.Models[0].Enabled {
+		t.Fatalf("success retained diagnostics or changed config: %s %v", r.Data, err)
 	}
 }
 func TestInspectionDoesNotGenerateOrMutate(t *testing.T) {

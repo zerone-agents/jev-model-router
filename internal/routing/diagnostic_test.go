@@ -25,3 +25,23 @@ func TestDiagnosticSafeClassification(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestPermissionDeniedErrorRecognition(t *testing.T) {
+	for _, body := range []map[string]any{
+		{"type": "permission_denied_error"},
+		{"code": "permission_denied_error"},
+		{"code": "unknown_code", "type": "permission_denied_error"},
+	} {
+		code := ReportedErrorCode(body)
+		if code != "permission_denied_error" {
+			t.Fatalf("upstream permission error was discarded: %q", code)
+		}
+		d := Diagnose(&UpstreamError{Status: 403, ReportedCode: code})
+		if d.Code != "upstream_permission" || d.UpstreamCode != code || d.UpstreamStatus != 403 {
+			t.Fatalf("missing permission diagnostic: %+v", d)
+		}
+	}
+	if got := ReportedErrorCode(map[string]any{"type": "unknown_permission_error", "message": "permission_denied_error"}); got != "" {
+		t.Fatalf("unknown type or message text must not set the health code: %q", got)
+	}
+}

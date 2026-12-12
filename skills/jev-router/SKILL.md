@@ -203,9 +203,18 @@ Unknown targets are eligible; isolated targets are excluded only from auto.
 To check recovery, run `models.test` with the model ID. This sends fixed text to
 the configured provider, may cost money, and updates health even for disabled
 models; it never enables a model. Read `data.ok`, `health`, and `persisted` rather
-than assuming top-level success means the provider succeeded. Retry a busy probe
+than assuming top-level success means the provider succeeded. On failure, inspect
+`data.diagnostic` for the upstream HTTP status, recognized error code and sanitized
+provider explanation. Retain the management operation ID for correlation; it is
+not an inference request ID. Older servers may only provide `data.error`.
+Retry a busy probe
 later. Explicit inference remains available for isolated models and can restore
 health on complete success. Do not resubmit read-only `health` fields in models.put.
+
+`permission_denied_error` is a recognized availability failure and isolates the
+target from Auto immediately. Generic HTTP 403 or `permission_error` alone stays
+health-neutral. Isolation does not set `enabled=false`; disable configuration only
+when authorized. Correct access or subscription problems before checking recovery.
 
 A `health_degraded` warning or absent health data means inspection/persistence is
 unavailable, not that every model is healthy. Check instance storage. Back up the

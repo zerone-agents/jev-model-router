@@ -171,13 +171,19 @@ This explicitly extends Settings-session permissions: administrators can generat
 
 ## Upstream error diagnostics
 
-Decision and generation adapters sanitize upstream error bodies at response boundaries. routing.Diagnostic carries optional upstream_error details shared by public Chat/Messages and Playground JSON/SSE. Details retain structured JSON or plain text with bounded size and explicit truncation; the UI renders escaped text only. Internal SDK diagnostics, raw requests and unsanitized credentials never enter public responses. Details are not saved in routing records or browser persistent storage. contracts/README.md defines fields and limits.
+Decision and generation adapters sanitize upstream error bodies at response boundaries. routing.Diagnostic carries optional upstream_error details shared by public Chat/Messages, Playground JSON/SSE and failed models.test results. Details retain structured JSON or plain text with bounded size and explicit truncation; the UI renders escaped text only. Internal SDK diagnostics, raw requests and unsanitized credentials never enter public responses. Details are not saved in model health, routing records or browser persistent storage. contracts/README.md defines fields and limits.
 
 ## Generation upstream health
 
 `internal/health` maintains unknown/healthy/isolated states independently of configuration enabled. Auto excludes isolated targets before Jev, including capacity fallback paths; explicit requests still reach the upstream. Identity is isolated by model-resource revision, provider, protocol, address, upstream model and actual credential revision. Provider resolves credentials once; planning carries an opaque snapshot through execution, authentication, client caching and redaction. Late results cannot overwrite newer observations.
 
 SQLite stores health and an independent fingerprint key. Health updates do not consume configuration versions, and isolation survives restart without a managed master key. Normal traffic supplies passive observations. Background recovery probes are bounded and target only enabled isolated models; manual models.test shares probe concurrency limits. Health measures availability rather than answer quality. Jev decisions are not isolated, and health introduces neither automatic model switching nor retries.
+
+Recognized upstream `permission_denied_error` responses indicate unavailable
+access and isolate immediately using the existing permanent-failure policy.
+Generic 403 and `permission_error` responses remain neutral, as do content/request
+errors and client cancellation. Failed manual checks expose the same safe
+diagnostics to the CLI and dashboard without changing management success semantics.
 
 ### Automatic effort selection
 

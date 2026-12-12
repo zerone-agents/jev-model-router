@@ -871,14 +871,17 @@ tr:has(details[open]) .request-summary-text {
   color: #d17f7f;
 }
 
-.pg-upstream-details {
+.pg-upstream-details,
+.health-upstream-details {
   margin-top: 0.75rem;
   min-width: 0;
 }
-.pg-upstream-details summary {
+.pg-upstream-details summary,
+.health-upstream-details summary {
   cursor: pointer;
 }
-.pg-upstream-details pre {
+.pg-upstream-details pre,
+.health-upstream-details pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 20rem;

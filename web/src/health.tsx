@@ -2,6 +2,65 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { type Lang, text } from "./i18n";
 import { type PageProps, ErrorBox } from "./components";
 import { APIError } from "./api";
+import type { Diagnostic } from "./playground/client";
+import { replyErrorText } from "./playground/errors";
+
+type ProbeDiagnostic = Diagnostic & { code: string; message: string };
+class ProbeError extends APIError {
+  constructor(
+    code: string,
+    public diagnostic: ProbeDiagnostic | undefined,
+    operationId?: string,
+  ) {
+    super(code, 0, operationId);
+  }
+}
+
+function ProbeErrorBox({ error, lang }: { error: ProbeError; lang: Lang }) {
+  const d = error.diagnostic;
+  if (!d) return <ErrorBox error={error} lang={lang} />;
+  return (
+    <div className="notice error" role="alert">
+      {replyErrorText(d.code, undefined, lang)}
+      <div>
+        {d.upstream_status ? `HTTP ${d.upstream_status} · ` : ""}
+        {d.upstream_code || d.code}
+      </div>
+      {d.upstream_error && (
+        <details className="health-upstream-details" open>
+          <summary>
+            {text(lang, "Upstream error details", "上游错误详情")}
+          </summary>
+          {d.upstream_error.request_id && (
+            <div>
+              {text(lang, "Upstream request ID", "上游请求 ID")}:{" "}
+              {d.upstream_error.request_id}
+            </div>
+          )}
+          <pre>
+            {typeof d.upstream_error.body === "string"
+              ? d.upstream_error.body
+              : JSON.stringify(d.upstream_error.body, null, 2)}
+          </pre>
+          {d.upstream_error.truncated && (
+            <div>
+              {text(
+                lang,
+                "Details truncated due to size limit.",
+                "详情超出长度限制，已截断。",
+              )}
+            </div>
+          )}
+        </details>
+      )}
+      {error.operationId && (
+        <small>
+          {text(lang, "Operation", "操作")} · {error.operationId}
+        </small>
+      )}
+    </div>
+  );
+}
 export type ModelHealth = {
   state: "unknown" | "healthy" | "isolated";
   last_success_at: string | null;
@@ -59,13 +118,16 @@ export function HealthDetails(
       document.removeEventListener("visibilitychange", visible);
     };
   }, [id, client]);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    setBusy(false);
+    setError(undefined);
+    setNotice("");
+    probing.current = false;
+    return () => {
       active.current?.abort();
       active.current = null;
-    },
-    [id],
-  );
+    };
+  }, [id, client]);
   async function check(probe: boolean) {
     if (active.current) {
       if (!probe || probing.current) return;
@@ -79,11 +141,13 @@ export function HealthDetails(
       setError(undefined);
       setNotice("");
     }
+    let probeFailed = false;
     try {
       if (probe) {
         const r = await client.call<{
           ok: boolean;
           error?: { code: string };
+          diagnostic?: ProbeDiagnostic;
           health?: ModelHealth;
           persisted?: boolean;
         }>(
@@ -93,8 +157,16 @@ export function HealthDetails(
         );
         if (c.signal.aborted) return;
         onHealth(r.data.health);
-        if (!r.data.ok)
-          setError(new APIError(r.data.error?.code || "upstream_error"));
+        if (!r.data.ok) {
+          probeFailed = true;
+          setError(
+            new ProbeError(
+              r.data.error?.code || "upstream_error",
+              r.data.diagnostic,
+              r.meta?.operation_id,
+            ),
+          );
+        }
         if (r.data.persisted === false)
           setNotice(
             text(
@@ -116,7 +188,7 @@ export function HealthDetails(
       if (!c.signal.aborted) onHealth(r.data.resource.health);
     } catch (e) {
       if (!c.signal.aborted) {
-        if (probe) setError(e);
+        if (probe && !probeFailed) setError(e);
         onError(e);
       }
     } finally {
@@ -172,7 +244,11 @@ export function HealthDetails(
           {h.upstream_code ? ` · ${h.upstream_code}` : ""}
         </p>
       )}
-      {error !== undefined && <ErrorBox error={error} lang={lang} />}
+      {error instanceof ProbeError ? (
+        <ProbeErrorBox error={error} lang={lang} />
+      ) : (
+        error !== undefined && <ErrorBox error={error} lang={lang} />
+      )}
       {notice && <p role="status">{notice}</p>}
     </section>
   );

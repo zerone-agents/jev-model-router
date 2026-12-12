@@ -80,6 +80,8 @@ func (h *healthRuntime) test(ctx context.Context, id string, automatic bool) (ma
 	result := management.TestResult{OK: e == nil, ConfigVersion: version, DurationMillis: time.Since(start).Milliseconds(), Health: &v, Persisted: &persisted}
 	if e != nil {
 		result.Error = management.Failure(e).Error
+		diagnostic := routing.Diagnose(e)
+		result.Diagnostic = &diagnostic
 	}
 	return result, nil
 }
