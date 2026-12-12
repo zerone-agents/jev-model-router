@@ -106,6 +106,7 @@ test("failed health checks show safe diagnostics at desktop and mobile widths", 
     },
   });
   let recovered = false;
+  let upstreamRequestId = "r".repeat(64);
   const health = () => ({
     state: recovered ? "healthy" : "isolated",
     last_success_at: recovered ? "2026-12-12T07:00:00Z" : null,
@@ -138,7 +139,7 @@ test("failed health checks show safe diagnostics at desktop and mobile widths", 
                       },
                     },
                     truncated: false,
-                    request_id: "safe-upstream-request",
+                    request_id: upstreamRequestId,
                   },
                 },
               }),
@@ -173,7 +174,7 @@ test("failed health checks show safe diagnostics at desktop and mobile widths", 
   );
   await expect(error).toContainText("HTTP 403 · permission_denied_error");
   await expect(error).toContainText("safe-check-operation");
-  await expect(error).toContainText("safe-upstream-request");
+  await expect(error).toContainText(upstreamRequestId);
   await expect(error.locator("pre")).toContainText(
     "Your current subscription does not have access",
   );
@@ -182,22 +183,36 @@ test("failed health checks show safe diagnostics at desktop and mobile widths", 
   ).toContain('<img src="bad" onerror="alert(1)">');
   await expect(error.locator("img, script")).toHaveCount(0);
   await expect(description).toHaveValue("Unsaved description stays here.");
-  for (const viewport of [
-    { width: 1440, height: 1000 },
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(viewport);
-    await error.scrollIntoViewIfNeeded();
-    await expect(error.locator("pre")).toBeVisible();
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth,
-      ),
-    ).toBeTruthy();
-    await page.screenshot({
-      path: testInfo.outputPath(`health-diagnostic-${viewport.width}.png`),
-      fullPage: true,
-    });
+  for (const idLength of [64, 128]) {
+    upstreamRequestId = "r".repeat(idLength);
+    await page.getByRole("button", { name: "Check now", exact: true }).click();
+    const requestId = error.getByText(
+      `Upstream request ID: ${upstreamRequestId}`,
+    );
+    await expect(requestId).toBeVisible();
+    for (const viewport of [
+      { width: 1440, height: 1000 },
+      { width: 390, height: 844 },
+      { width: 320, height: 740 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await error.scrollIntoViewIfNeeded();
+      await expect(error.locator("pre")).toBeVisible();
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `health-diagnostic-${idLength}-${viewport.width}.png`,
+        ),
+        fullPage: true,
+      });
+      const dimensions = await requestId.evaluate((element) => ({
+        content: element.scrollWidth,
+        container: element.clientWidth,
+        page: document.documentElement.scrollWidth,
+        viewport: window.innerWidth,
+      }));
+      expect(dimensions.content).toBeLessThanOrEqual(dimensions.container);
+      expect(dimensions.page).toBeLessThanOrEqual(dimensions.viewport);
+    }
   }
   recovered = true;
   await page.getByRole("button", { name: "Check now", exact: true }).click();

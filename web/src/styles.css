@@ -933,7 +933,8 @@ tr:has(details[open]) .request-summary-text {
   flex-shrink: 0;
   margin-left: auto;
 }
-.health-reason {
+.health-reason,
+.health-details > .notice.error {
   overflow-wrap: anywhere;
 }
 
