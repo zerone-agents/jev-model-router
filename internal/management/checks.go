@@ -17,12 +17,13 @@ type Checks struct {
 	DecisionTimeout, FirstEventTimeout time.Duration
 }
 type TestResult struct {
-	Health         *health.View `json:"health,omitempty"`
-	Persisted      *bool        `json:"persisted,omitempty"`
-	OK             bool         `json:"ok"`
-	Error          *Error       `json:"error,omitempty"`
-	DurationMillis int64        `json:"duration_ms"`
-	ConfigVersion  int64        `json:"config_version"`
+	Health         *health.View        `json:"health,omitempty"`
+	Persisted      *bool               `json:"persisted,omitempty"`
+	OK             bool                `json:"ok"`
+	Error          *Error              `json:"error,omitempty"`
+	Diagnostic     *routing.Diagnostic `json:"diagnostic,omitempty"`
+	DurationMillis int64               `json:"duration_ms"`
+	ConfigVersion  int64               `json:"config_version"`
 }
 
 func (c *Checks) Inspect(ctx context.Context, r routing.Request) (routing.Plan, error) {
@@ -92,6 +93,8 @@ func (c *Checks) TestModel(ctx context.Context, id string) (TestResult, error) {
 	result := TestResult{OK: e == nil, ConfigVersion: s.Version, DurationMillis: time.Since(start).Milliseconds()}
 	if e != nil {
 		result.Error = Failure(e).Error
+		diagnostic := routing.Diagnose(e)
+		result.Diagnostic = &diagnostic
 	}
 	return result, nil
 }

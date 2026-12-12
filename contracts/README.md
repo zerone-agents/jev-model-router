@@ -300,6 +300,21 @@ means the operation completed; `data.ok` is the probe result. `data.persisted=fa
 means health storage is degraded. `health_probe_in_progress` (409/CLI 5) is retryable;
 `health_unavailable` (503/CLI 6) prevents unsafe automatic admission.
 
+Failed probes retain the existing `data.error` and add optional `data.diagnostic`:
+stable `code` and `message`, available upstream HTTP status and allowlisted error
+code, and sanitized `upstream_error` details under the same bounds as inference
+errors. CLI discovery publishes these fields. The management operation ID identifies
+the check; an upstream request ID, when available, belongs to the provider.
+Check now renders these details as escaped text. They are response-only and never
+stored in model health or browser storage. Older servers may omit the diagnostic.
+
+Recognized `permission_denied_error` failures isolate immediately, as do existing
+credential, billing and quota errors. An HTTP 403 alone, including the generic
+`permission_error` type, does not establish a model-wide availability failure and
+remains health-neutral. Content/request errors and client cancellation also remain
+neutral. Isolation excludes Auto without disabling the model configuration;
+complete explicit or probe success can restore health.
+
 `route.inspect` returns `health_exclusions` for isolated auto candidates, including
 in `no_candidates` error metadata. Exclusions are limited to 200 entries;
 `health_exclusions_truncated=true` means further exclusions were omitted. Explicit inspection does not generate or recover.
