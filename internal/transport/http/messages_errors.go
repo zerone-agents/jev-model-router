@@ -70,12 +70,7 @@ func messagesError(err error, id string) (int, map[string]any) {
 	}
 	detail := map[string]any{"type": typ, "message": message}
 	known := management.Failure(err).Error
-	if len(known.HealthExclusions) > 0 {
-		detail["health_exclusions"] = known.HealthExclusions
-		if known.HealthExclusionsTruncated {
-			detail["health_exclusions_truncated"] = true
-		}
-	}
+	addExclusions(detail, known)
 	var attempted *routing.AttemptError
 	if upstream != nil || errors.As(err, &attempted) {
 		detail["diagnostic"] = routing.Diagnose(err)

@@ -121,6 +121,9 @@
     "conflict": "config_conflict",
     "recovery": "Read the current resource and version, then deliberately prepare a new operation; never overwrite automatically."
   },
+  "no_candidates": {
+    "diagnostics": "Optional candidate_exclusions and candidate_exclusions_truncated follow the records.list record schema. Reports the first exclusion per enabled model, up to 200 entries."
+  },
   "health": {
     "filter": "auto_only",
     "unknown": "eligible",

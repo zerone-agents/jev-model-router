@@ -10,7 +10,7 @@ import (
 )
 
 func nativeUnsupported(field string) error {
-	return routing.Fail("unsupported_request", "Anthropic adapter cannot preserve field: "+field)
+	return &routing.Error{Code: "unsupported_request", Message: "Anthropic adapter cannot preserve field: " + field, Field: strings.SplitN(field, ".", 2)[0]}
 }
 func prepareAnthropicUpstream(ctx *schemas.BifrostContext, t routing.Target, r routing.Request) (*schemas.BifrostChatRequest, error) {
 	allowed := map[string]bool{"max_completion_tokens": true, "temperature": true, "top_p": true, "stop": true, "tool_choice": true, "parallel_tool_calls": true, "response_format": true, "stream_options": true, "chat_template_kwargs": true, "reasoning_effort": true}

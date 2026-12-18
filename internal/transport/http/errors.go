@@ -24,12 +24,7 @@ func errorBody(e error) map[string]any {
 	if known.ChatValidation != nil {
 		body["chat_validation"] = known.ChatValidation
 	}
-	if len(known.HealthExclusions) > 0 {
-		body["health_exclusions"] = known.HealthExclusions
-		if known.HealthExclusionsTruncated {
-			body["health_exclusions_truncated"] = true
-		}
-	}
+	addExclusions(body, known)
 	var attempted *routing.AttemptError
 	if errors.As(e, &attempted) {
 		body["diagnostic"] = routing.Diagnose(e)
@@ -46,4 +41,19 @@ func writeError(w http.ResponseWriter, e error) {
 	}
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(errorBody(e))
+}
+
+func addExclusions(body map[string]any, known *routing.Error) {
+	if len(known.CandidateExclusions) > 0 {
+		body["candidate_exclusions"] = known.CandidateExclusions
+		if known.CandidateExclusionsTruncated {
+			body["candidate_exclusions_truncated"] = true
+		}
+	}
+	if len(known.HealthExclusions) > 0 {
+		body["health_exclusions"] = known.HealthExclusions
+		if known.HealthExclusionsTruncated {
+			body["health_exclusions_truncated"] = true
+		}
+	}
 }

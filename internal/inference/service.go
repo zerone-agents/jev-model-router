@@ -4,6 +4,7 @@ package inference
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
@@ -97,6 +98,11 @@ func (r *Request) Finish(err error) {
 		r.record.Outcome = "error"
 		r.record.ErrorCode = routingErrorCode(err)
 		r.record.ErrorField = routing.SafeErrorField(err)
+		var failure *routing.Error
+		if errors.As(err, &failure) && failure.Code == "no_candidates" {
+			r.record.CandidateExclusions = failure.CandidateExclusions
+			r.record.CandidateExclusionsTruncated = failure.CandidateExclusionsTruncated
+		}
 	}
 	r.service.Recorder.Save(r.record)
 }

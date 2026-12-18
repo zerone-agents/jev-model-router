@@ -14,6 +14,10 @@ verifies every snapshot byte against the recorded source plus patch.
 Build from a Git checkout: module-only downloads omit nested modules. CLI
 Release assets and container images are built from a full Git checkout.
 
+Tool function parameters retain the root JSON Schema dialect (`$schema`)
+during decoding, deep copy and serialization. This preserves MCP tool
+definitions through OpenAI and Anthropic preflight and generation.
+
 The correction gives explicit HTTP CONNECT and SOCKS5 requests their own
 context-aware connection acquisition. TCP, proxy negotiation and target TLS
 share an absolute deadline bounded by the request, network timeout and a

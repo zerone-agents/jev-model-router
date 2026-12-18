@@ -248,6 +248,11 @@ reserve, total, configured/applied factor and outcome. The selected
 ceil-rounded, saturated integer scaling of heuristic input. Exact counts and
 explicit selection bypass calibration; explicit inspection omits capacity checks.
 `no_candidates` management errors also include available capacity checks.
+Chat, Messages and `route.inspect` errors and failed inference records may
+include `candidate_exclusions`. Each entry identifies an enabled model, its
+first rejection reason and an optional safe field name. See `records.list`
+for reason codes. At most 200 entries are returned. More set
+`candidate_exclusions_truncated` to true.
 
 Images, tool definitions, historical calls/results, tool choice and structured
 output bypass calibration for the entire request. Inspection reports

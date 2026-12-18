@@ -1859,7 +1859,7 @@
   },
   {
     "id": "route.inspect",
-    "description": "Select without generation; may send text to Jev and incur cost",
+    "description": "Select without generation; may send text to Jev and incur cost. Inspect error.candidate_exclusions on no_candidates.",
     "role": "settings",
     "input_schema": {
       "type": "object",
@@ -2783,6 +2783,42 @@
               },
               "error_code": {
                 "type": "string"
+              },
+              "candidate_exclusions": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "model_id",
+                    "reason"
+                  ],
+                  "properties": {
+                    "model_id": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "previous_attempt",
+                        "local_only",
+                        "images_unsupported",
+                        "tools_unsupported",
+                        "structured_output_unsupported",
+                        "adapter_incompatible",
+                        "isolated",
+                        "context_limit_exceeded"
+                      ]
+                    },
+                    "field": {
+                      "type": "string",
+                      "description": "Allowlisted protocol field or unknown_field."
+                    }
+                  }
+                }
+              },
+              "candidate_exclusions_truncated": {
+                "type": "boolean"
               },
               "error_field": {
                 "type": "string",
