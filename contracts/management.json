@@ -112,6 +112,7 @@
               "enum": [
                 "timeout",
                 "cancelled",
+                "sqlite_busy",
                 "storage_error"
               ],
               "description": "Safe failure classification, omitted before failure; never the raw database or driver error."

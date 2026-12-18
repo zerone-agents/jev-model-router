@@ -139,6 +139,9 @@ Read `record_storage.writes` and `record_storage.maintenance` separately, preser
 their last failure reason/time and last success time before a restart clears them.
 Older servers may omit these diagnostics; report that limitation.
 
+For `sqlite_busy`, check for competing SQLite readers and writers. After contention
+ends, verify `records.list` and a newer `record_storage.writes.last_success_at`
+after a test inference. A failed commit is never automatically replayed.
 For `records_degraded`, treat the record history as potentially incomplete even
 if recent writes succeed. For `record_maintenance_degraded`, investigate overdue
 expiry cleanup rather than inferring lost routing records; verify recovery through

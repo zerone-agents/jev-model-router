@@ -3,7 +3,10 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 	"strconv"
 	"time"
 )
@@ -24,12 +27,12 @@ func (s *Store) Append(ctx context.Context, r routing.Record) error {
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return storageError()
+		return recordStorageError(e)
 	}
 	defer tx.Rollback()
 	_, e = tx.ExecContext(ctx, `INSERT INTO routing_records(request_id,created_ns,body) VALUES(?,?,?)`, r.RequestID, r.CreatedAt.UnixNano(), string(b))
 	if e != nil {
-		return storageError()
+		return recordStorageError(e)
 	}
 
 	// The counter and insert/delete triggers run inside this transaction. Usually
@@ -38,10 +41,10 @@ func (s *Store) Append(ctx context.Context, r routing.Record) error {
  (SELECT sequence FROM routing_records ORDER BY sequence LIMIT
  MAX(0,(SELECT total FROM routing_record_count WHERE id=1)-?))`, s.recordLimit)
 	if e != nil {
-		return storageError()
+		return recordStorageError(e)
 	}
-	if tx.Commit() != nil {
-		return storageError()
+	if e = tx.Commit(); e != nil {
+		return recordStorageError(e)
 	}
 	return nil
 }
@@ -167,14 +170,27 @@ func (s *Store) Prune(ctx context.Context, now time.Time, days int) error {
 		result, e := s.db.ExecContext(ctx, `DELETE FROM routing_records WHERE sequence IN
    (SELECT sequence FROM routing_records WHERE created_ns<? ORDER BY created_ns LIMIT ?)`, now.Add(-time.Duration(days)*24*time.Hour).UnixNano(), recordPruneBatch)
 		if e != nil {
-			return storageError()
+			return recordStorageError(e)
 		}
 		n, e := result.RowsAffected()
 		if e != nil {
-			return storageError()
+			return recordStorageError(e)
 		}
 		if n < recordPruneBatch {
 			return s.pruneFailureCaptures(ctx, now)
 		}
 	}
+}
+
+// Only expose a stable classification. SQLite extended result codes carry the
+// primary result code in their low byte.
+func recordStorageError(err error) error {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		switch se.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return routing.ErrRecordStorageBusy
+		}
+	}
+	return storageError()
 }

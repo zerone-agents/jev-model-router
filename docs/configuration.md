@@ -73,6 +73,11 @@ it does not imply that a new routing record was lost. Cleanup degradation clears
 on the next successful pass. Both histories are process-local and reset on restart,
 so retain diagnostic output before restarting when investigating a failure.
 
+For `sqlite_busy`, check for competing readers or writers such as backup jobs.
+The Router discards the connection after a failed commit or rollback. Once the
+lock clears, check `records.list` and verify that a new inference request appears
+by request ID. A failed write is not retried automatically.
+
 For `timeout`, compare the affected operation with its own timeout setting and
 check database contention and disk latency. For `storage_error`, check free space,
 database-directory permissions for the running user, and SQLite integrity. Check

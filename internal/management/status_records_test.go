@@ -105,6 +105,10 @@ func TestStatusGetRecordDiagnosticsCompatibilityAndSafety(t *testing.T) {
 	if schema.Validate(data) == nil {
 		t.Fatal("schema allowed a raw error instead of the safe classification")
 	}
+	operation["last_failure_reason"] = "sqlite_busy"
+	if err := schema.Validate(data); err != nil {
+		t.Fatal(err)
+	}
 	operation["last_failure_reason"] = "storage_error"
 	operation["raw_error"] = "SECRET"
 	if schema.Validate(data) == nil {

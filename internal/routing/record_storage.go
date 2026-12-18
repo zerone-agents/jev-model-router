@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var ErrRecordStorageBusy = errors.New("record storage busy")
+
 // RecordStorageStatus separates missing records from delayed retention work.
 // Observations are local to one running process and contain no storage error text.
 type RecordStorageStatus struct {
@@ -33,6 +35,8 @@ func (s *RecordOperationStatus) observe(ctx context.Context, err error, recovera
 	s.LastFailureAt = &now
 	s.LastFailureReason = "storage_error"
 	switch {
+	case errors.Is(err, ErrRecordStorageBusy):
+		s.LastFailureReason = "sqlite_busy"
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		s.LastFailureReason = "timeout"
 	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
