@@ -102,7 +102,7 @@ func checkWire(target routing.Target, r routing.Request) error {
 	delete(a, "stream")
 	for k, v := range a {
 		if !reflect.DeepEqual(v, b[k]) {
-			return routing.Fail("unsupported_request", "selected adapter would change request field: "+k)
+			return &routing.Error{Code: "unsupported_request", Message: "selected adapter would change request field: " + k, Field: k}
 		}
 	}
 	return nil

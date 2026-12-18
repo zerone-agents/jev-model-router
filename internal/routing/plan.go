@@ -127,6 +127,17 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	estimates := map[string]ContextEstimate{}
 	hasImages, requiresTools, requiresStructured := HasImages(r), RequiresTools(r), RequiresStructuredOutput(r)
 	targets := []Target{}
+	// Keep only fixed reason codes and allowlisted fields. Adapter errors may include
+	// request data. These details are returned only if Auto exhausts all candidates.
+	var exclusions []CandidateExclusion
+	truncated := false
+	exclude := func(id, reason, field string) {
+		if len(exclusions) >= 200 {
+			truncated = true
+			return
+		}
+		exclusions = append(exclusions, CandidateExclusion{ModelID: id, Reason: reason, Field: field})
+	}
 	var overflow []Target
 	exactOverflow := false
 	exact := map[string]bool{}
@@ -138,7 +149,8 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 				break
 			}
 		}
-		if excluded && r.Model == "auto" {
+		if excluded && r.Model == "auto" && m.Enabled {
+			exclude(m.ID, "previous_attempt", "")
 			continue
 		}
 		if r.Model != "auto" && m.ID != r.Model {
@@ -151,6 +163,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			if r.Model != "auto" {
 				return result, Fail("forbidden", "privacy routing requires a local model")
 			}
+			exclude(m.ID, "local_only", "")
 			continue
 		}
 		var provider Provider
@@ -167,7 +180,16 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		}
 		target := Target{Provider: provider, Model: m}
 		var e error
-		if hasImages && !m.Capabilities.Images || requiresTools && !m.Capabilities.Tools || requiresStructured && !m.Capabilities.StructuredOutput {
+		reason := ""
+		switch {
+		case hasImages && !m.Capabilities.Images:
+			reason = "images_unsupported"
+		case requiresTools && !m.Capabilities.Tools:
+			reason = "tools_unsupported"
+		case requiresStructured && !m.Capabilities.StructuredOutput:
+			reason = "structured_output_unsupported"
+		}
+		if reason != "" {
 			e = Fail("unsupported_request", "model capabilities do not support request")
 		}
 		if e == nil && check != nil {
@@ -186,6 +208,10 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			if r.Model != "auto" {
 				return result, e
 			}
+			if reason == "" {
+				reason = "adapter_incompatible"
+			}
+			exclude(m.ID, reason, SafeErrorField(e))
 			continue
 		}
 		if p.Health != nil {
@@ -197,6 +223,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			preparedTargets = append(preparedTargets, target)
 			if r.Model == "auto" {
 				if record := healthSnapshot[target.HealthIdentity()]; record.State == health.Isolated {
+					exclude(m.ID, "isolated", "")
 					if len(result.HealthExclusions) < 200 {
 						result.HealthExclusions = append(result.HealthExclusions, HealthExclusion{ModelID: m.ID, State: record.State, Reason: record.Reason, NextProbe: record.NextProbe})
 					} else {
@@ -243,6 +270,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			result.CapacityChecks = append(result.CapacityChecks, diagnostic)
 		}
 		if units > m.Capabilities.ContextLimit {
+			exclude(m.ID, "context_limit_exceeded", "")
 			if isExact {
 				exactOverflow = true
 			} else {
@@ -274,7 +302,12 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		if r.Model != "auto" {
 			return result, Fail("not_found", "model unavailable")
 		}
-		return result, &Error{Code: "no_candidates", Message: "no enabled model can accept the complete request", HealthExclusions: result.HealthExclusions, HealthExclusionsTruncated: result.HealthExclusionsTruncated, CapacityChecks: result.CapacityChecks}
+		return result, &Error{
+			Code: "no_candidates", Message: "no enabled model can accept the complete request",
+			CandidateExclusions: exclusions, CandidateExclusionsTruncated: truncated,
+			HealthExclusions: result.HealthExclusions, HealthExclusionsTruncated: result.HealthExclusionsTruncated,
+			CapacityChecks: result.CapacityChecks,
+		}
 	}
 	selected := targets[0]
 	if r.Model != "auto" {

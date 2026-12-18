@@ -130,6 +130,13 @@ Jev receives no tool definitions. Tool history contains only paired execution re
 
 ## Routing records
 
+For Auto `no_candidates`, check `error.candidate_exclusions` or the failed
+`records.list` entry. If `candidate_exclusions_truncated` is true, only the
+first 200 entries are available. For `adapter_incompatible` on `tools`,
+compare Chat `route.inspect` before and after loading each MCP tool. The
+Router preserves root `$schema` on function parameters. Keep validation
+constraints intact when diagnosing an unsupported schema.
+
 Discover `records.list` for paginated routing records. Use `offset` and `limit` for numbered pages, or continue with `next_cursor`; do not combine a nonempty cursor with a nonzero offset. `total` is the currently retained count; new writes and cleanup can change pages between calls. `decision_ms` measures selection only, not generation. `request_summary` retains at most 500 Unicode characters from the latest user query after reminder filtering and whitespace normalization, without an extra model call. It skips reminder-only and tool-result-only user messages, so Agent continuations retain the preceding query. Image-containing or unrecognized messages without visible text, and plain empty text, stop the search instead of borrowing an older query. Consult the [summary contract](../../contracts/README.md#routing-record-pagination-and-retention) when interpreting filtered or missing text. Existing records are not rewritten; older records may still have shorter or missing summaries. Records default to seven days and 100000 entries, discarding the oldest first. Configure `retention_days` / `JEV_ROUTER_RETENTION_DAYS` and `record_max_count` / `JEV_ROUTER_RECORD_MAX_COUNT`, then restart. Writes remain best effort, with degradation reported by `status.get`.
 
 ### Diagnose record storage

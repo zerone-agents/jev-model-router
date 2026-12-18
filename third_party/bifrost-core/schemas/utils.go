@@ -1153,6 +1153,10 @@ func DeepCopyToolFunctionParameters(original *ToolFunctionParameters) *ToolFunct
 		explicitEmptyObject: original.explicitEmptyObject,
 	}
 
+	if original.Schema != nil {
+		schema := *original.Schema
+		copyParams.Schema = &schema
+	}
 	if original.Description != nil {
 		copyParamDesc := *original.Description
 		copyParams.Description = &copyParamDesc

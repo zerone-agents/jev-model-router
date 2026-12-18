@@ -719,7 +719,24 @@
 +}
 --- a/schemas/chatcompletions.go
 +++ b/schemas/chatcompletions.go
-@@ -1222,7 +1222,7 @@
+@@ -613,6 +613,7 @@
+ // struct field declaration order is used. This is critical because LLMs are
+ // sensitive to JSON key ordering in tool schemas.
+ type ToolFunctionParameters struct {
++	Schema               *string                     `json:"$schema,omitempty"`              // JSON Schema dialect declared by the tool
+ 	Type                 string                      `json:"type"`                           // Type of the parameters
+ 	Description          *string                     `json:"description,omitempty"`          // Description of the parameters
+ 	Properties           *OrderedMap                 `json:"properties"`                     // Parameter properties - always include even if empty (required by JSON Schema and some providers like OpenAI)
+@@ -792,7 +793,7 @@
+ 	if t.Type != "" || t.Description != nil || len(t.Required) > 0 || t.AdditionalProperties != nil || len(t.Enum) > 0 {
+ 		return true
+ 	}
+-	if t.Properties != nil || t.Defs != nil || t.Definitions != nil || t.Ref != nil {
++	if t.Schema != nil || t.Properties != nil || t.Defs != nil || t.Definitions != nil || t.Ref != nil {
+ 		return true
+ 	}
+ 	if t.Items != nil || t.MinItems != nil || t.MaxItems != nil {
+@@ -1222,7 +1223,7 @@
  	// Only set if any field is populated
  	if assistantMsg.Refusal != nil || assistantMsg.Reasoning != nil ||
  		len(assistantMsg.ReasoningDetails) > 0 || len(assistantMsg.Annotations) > 0 ||
@@ -728,7 +745,7 @@
  		cm.ChatAssistantMessage = &assistantMsg
  	}
  
-@@ -1570,6 +1570,7 @@
+@@ -1570,6 +1571,7 @@
  	ReasoningDetails []ChatReasoningDetails           `json:"reasoning_details,omitempty"`
  	Annotations      []ChatAssistantMessageAnnotation `json:"annotations,omitempty"`
  	ToolCalls        []ChatAssistantMessageToolCall   `json:"tool_calls,omitempty"`
@@ -736,7 +753,7 @@
  }
  
  // MarshalJSON emits reasoning under both spellings the ecosystem uses.
-@@ -1720,10 +1721,35 @@
+@@ -1720,10 +1722,35 @@
  // forwarded verbatim through any proxy/gateway layer without loss.
  type ChatAssistantMessageToolCall struct {
  	Index        uint16                               `json:"index"`
@@ -772,6 +789,19 @@
  }
  
  // ChatAssistantMessageToolCallFunction represents a call to a function.
+--- a/schemas/utils.go
++++ b/schemas/utils.go
+@@ -1153,6 +1153,10 @@
+ 		explicitEmptyObject: original.explicitEmptyObject,
+ 	}
+ 
++	if original.Schema != nil {
++		schema := *original.Schema
++		copyParams.Schema = &schema
++	}
+ 	if original.Description != nil {
+ 		copyParamDesc := *original.Description
+ 		copyParams.Description = &copyParamDesc
 --- a/providers/openai/types.go
 +++ b/providers/openai/types.go
 @@ -180,8 +180,9 @@

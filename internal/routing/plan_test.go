@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -268,5 +269,28 @@ func TestFallbackJevChoosesOnlyLargestTies(t *testing.T) {
 				t.Fatalf("calls=%d", calls)
 			}
 		})
+	}
+}
+
+func TestCandidateExclusionsBoundedAndSanitized(t *testing.T) {
+	s, r := planFixture()
+	m := s.Models[0]
+	s.Models = []Model{{ID: "disabled"}}
+	for j := 0; j < 201; j++ {
+		m.ID = fmt.Sprintf("model-%d", j)
+		s.Models = append(s.Models, m)
+	}
+	p := Planner{Check: func(Target, Request) error {
+		return &Error{Code: "unsupported_request", Message: "sensitive", Field: "sensitive"}
+	}}
+	_, err := p.Plan(context.Background(), s, r)
+	failure, ok := err.(*Error)
+	if !ok || failure.Code != "no_candidates" || !failure.CandidateExclusionsTruncated || len(failure.CandidateExclusions) != 200 {
+		t.Fatalf("unexpected exclusions: %v", err)
+	}
+	for j, item := range failure.CandidateExclusions {
+		if item.ModelID != fmt.Sprintf("model-%d", j) || item.Reason != "adapter_incompatible" || item.Field != "unknown_field" {
+			t.Fatalf("unexpected exclusion: %+v", item)
+		}
 	}
 }

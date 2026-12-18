@@ -206,15 +206,23 @@ type Usage struct {
 	InputTokens   int64           `json:"input_tokens"`
 	OutputTokens  int64           `json:"output_tokens"`
 }
+type CandidateExclusion struct {
+	ModelID string `json:"model_id"`
+	Reason  string `json:"reason"`
+	Field   string `json:"field,omitempty"`
+}
+
 type Error struct {
-	CapacityChecks            []CapacityCheck          `json:"capacity_checks,omitempty"`
-	ChatValidation            *contracts.ChatViolation `json:"chat_validation,omitempty"`
-	Field                     string                   `json:"-"`
-	HealthExclusionsTruncated bool                     `json:"health_exclusions_truncated,omitempty"`
-	HealthExclusions          []HealthExclusion        `json:"health_exclusions,omitempty"`
-	Code                      string                   `json:"code"`
-	Message                   string                   `json:"message"`
-	Retryable                 bool                     `json:"retryable"`
+	CandidateExclusions          []CandidateExclusion     `json:"candidate_exclusions,omitempty"`
+	CandidateExclusionsTruncated bool                     `json:"candidate_exclusions_truncated,omitempty"`
+	CapacityChecks               []CapacityCheck          `json:"capacity_checks,omitempty"`
+	ChatValidation               *contracts.ChatViolation `json:"chat_validation,omitempty"`
+	Field                        string                   `json:"-"`
+	HealthExclusionsTruncated    bool                     `json:"health_exclusions_truncated,omitempty"`
+	HealthExclusions             []HealthExclusion        `json:"health_exclusions,omitempty"`
+	Code                         string                   `json:"code"`
+	Message                      string                   `json:"message"`
+	Retryable                    bool                     `json:"retryable"`
 }
 
 func (e *Error) Error() string        { return e.Code + ": " + e.Message }

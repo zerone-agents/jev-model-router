@@ -613,6 +613,7 @@ type ChatToolFunction struct {
 // struct field declaration order is used. This is critical because LLMs are
 // sensitive to JSON key ordering in tool schemas.
 type ToolFunctionParameters struct {
+	Schema               *string                     `json:"$schema,omitempty"`              // JSON Schema dialect declared by the tool
 	Type                 string                      `json:"type"`                           // Type of the parameters
 	Description          *string                     `json:"description,omitempty"`          // Description of the parameters
 	Properties           *OrderedMap                 `json:"properties"`                     // Parameter properties - always include even if empty (required by JSON Schema and some providers like OpenAI)
@@ -792,7 +793,7 @@ func (t *ToolFunctionParameters) hasDefinedSchemaFields() bool {
 	if t.Type != "" || t.Description != nil || len(t.Required) > 0 || t.AdditionalProperties != nil || len(t.Enum) > 0 {
 		return true
 	}
-	if t.Properties != nil || t.Defs != nil || t.Definitions != nil || t.Ref != nil {
+	if t.Schema != nil || t.Properties != nil || t.Defs != nil || t.Definitions != nil || t.Ref != nil {
 		return true
 	}
 	if t.Items != nil || t.MinItems != nil || t.MaxItems != nil {
