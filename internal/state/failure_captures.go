@@ -156,7 +156,7 @@ WHERE created_ns>? AND (?=0 OR sequence<?) ORDER BY sequence DESC LIMIT ?`,
 
 func (s *Store) pruneFailureCaptures(ctx context.Context, now time.Time) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM failure_captures WHERE created_ns<=?`, now.Add(-captureRetention).UnixNano()); err != nil {
-		return storageError()
+		return recordStorageError(err)
 	}
 	return nil
 }

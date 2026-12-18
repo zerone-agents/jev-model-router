@@ -202,7 +202,8 @@ Explicit-model route.inspect skips context estimation, omits context_estimate an
 observations. Each has `degraded` and optional `last_success_at`,
 `last_failure_at` and `last_failure_reason`. Times are UTC completion times;
 unobserved success/failure fields are omitted. Failure reasons are limited to
-`timeout`, `cancelled` and `storage_error`; raw database errors, filesystem paths,
+`timeout`, `cancelled`, `sqlite_busy` and `storage_error`. The `sqlite_busy` reason
+covers SQLite BUSY and LOCKED results, including extended codes. Raw database errors, filesystem paths,
 request bodies and credentials are excluded.
 
 `records_degraded` and its warning mirror `record_storage.writes.degraded` from

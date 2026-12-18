@@ -45,10 +45,12 @@ func OpenWithCipher(path string, now func() time.Time, cipher *credential.Cipher
 		return nil, e
 	}
 	u := url.URL{Scheme: "file", Path: absolute, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(1000)"}
-	db, e := sql.Open("sqlite", u.String())
+	registered, e := sql.Open("sqlite", u.String())
 	if e != nil {
 		return nil, storageError()
 	}
+	db := sql.OpenDB(sqliteConnector{source: registered.Driver(), dsn: u.String()})
+	registered.Close()
 	db.SetMaxOpenConns(1)
 	s := &Store{captureKeyPath: absolute + ".capture-key", db: db, now: now, cipher: cipher, recordLimit: DefaultRecordLimit}
 	if e = s.migrate(); e != nil {
