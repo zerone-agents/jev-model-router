@@ -89,10 +89,14 @@ func checkWire(target routing.Target, r routing.Request) error {
 	if failure != nil {
 		return routing.Fail("unsupported_request", "cannot encode request")
 	}
-	before, _ := json.Marshal(r)
-	var a, b map[string]any
-	json.Unmarshal(before, &a)
-	json.Unmarshal(after, &b)
+	// Compare exact JSON numbers. Decoding both sides as float64 can hide
+	// rounding in tool constraints before the request reaches the provider.
+	before, err := json.Marshal(r)
+	a, beforeOK := decoded(before).(map[string]any)
+	b, afterOK := decoded(after).(map[string]any)
+	if err != nil || !beforeOK || !afterOK {
+		return routing.Fail("unsupported_request", "cannot compare request")
+	}
 	if err := formatThinkingOption(a, target.Provider); err != nil {
 		return err
 	}

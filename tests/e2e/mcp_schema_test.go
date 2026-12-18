@@ -15,7 +15,7 @@ func TestMCPToolSchema(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			i := newInstance(t)
 			i.upstream.Close()
-			wires := make(chan []map[string]any, 4)
+			wires := make(chan []map[string]any, 8)
 			i.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct{ Tools []map[string]any }
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -67,6 +67,33 @@ func TestMCPToolSchema(t *testing.T) {
 						t.Fatalf("changed tool %d: %v", j, tool)
 					}
 				}
+			}
+			q["tools"] = tools[:1]
+			for _, keyword := range []string{"const", "maximum", "default", "additionalProperties", "oneOf"} {
+				t.Run(keyword, func(t *testing.T) {
+					const large = json.Number("9007199254740993")
+					property := map[string]any{"type": "integer"}
+					params := map[string]any{"$schema": schema["$schema"], "type": "object", "properties": map[string]any{"value": property}}
+					switch keyword {
+					case "additionalProperties":
+						params[keyword] = map[string]any{"maximum": large}
+					case "oneOf":
+						property[keyword] = []any{map[string]any{"const": large}}
+					default:
+						property[keyword] = large
+					}
+					fn := tools[0].(map[string]any)["function"].(map[string]any)
+					fn["parameters"] = params
+					defer func() { fn["parameters"] = schema }()
+					r := i.call("route.inspect", q, 0, "")
+					if r.OK || r.Error == nil || r.Error.Code != "no_candidates" {
+						t.Errorf("lossy schema admitted by inspect: %+v", r.Error)
+					}
+					status, _ := i.request("POST", "/v1/chat/completions", "inference-secret", string(mustJSON(q)))
+					if status != 422 || len(wires) > 0 {
+						t.Fatalf("lossy chat: status %d, upstream calls %d", status, len(wires))
+					}
+				})
 			}
 			// Unrepresentable validation constraints must still block generation.
 			schema["not"] = map[string]any{"const": "sensitive-fixture"}
