@@ -21,6 +21,9 @@ func TestBudgetDeadlineDoesNotChangeHealth(t *testing.T) {
 	target := routing.Target{Prepared: &preparedCredential{id: "budget"}}
 	failed := g.observe(target)
 	failed(context.Background(), io.ErrUnexpectedEOF)
+	if err := service.Wait(context.Background(), "budget"); err != nil {
+		t.Fatal(err)
+	}
 	if store.writes != 1 || len(store.last.FailureTimes) != 1 {
 		t.Fatal("setup")
 	}
@@ -82,6 +85,9 @@ func TestHealthStreamTerminalObservation(t *testing.T) {
 			}
 			s.Close()
 			s.Close()
+			if err := service.Wait(context.Background(), "target"); err != nil {
+				t.Fatal(err)
+			}
 			switch mode {
 			case "success":
 				if store.writes != 1 || store.last.State != health.Healthy {
@@ -97,5 +103,53 @@ func TestHealthStreamTerminalObservation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type blockedHealthStore struct {
+	observationStore
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockedHealthStore) SaveHealth(ctx context.Context, r health.Record) error {
+	if s.writes == 0 {
+		close(s.started)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.observationStore.SaveHealth(ctx, r)
+}
+
+type failedMessageSource struct{}
+
+func (failedMessageSource) Next(context.Context) (MessageEvent, error) {
+	return MessageEvent{}, io.ErrUnexpectedEOF
+}
+func (failedMessageSource) Close() error { return nil }
+
+func TestHealthBlockedStoreStreamErrors(t *testing.T) {
+	store := &blockedHealthStore{started: make(chan struct{}), release: make(chan struct{})}
+	service := health.New(store, health.DefaultPolicy(), nil)
+	g := &bifrostGenerator{health: service}
+	ctx := context.Background()
+	target := func(id string) routing.Target { return routing.Target{Prepared: &preparedCredential{id: id}} }
+	start := time.Now()
+	g.observe(target("busy"))(ctx, nil)
+	<-store.started
+	chat := observedChat{source: &eventSource{err: io.ErrUnexpectedEOF}, ctx: ctx, done: g.observe(target("chat"))}
+	messages := observedMessages{source: failedMessageSource{}, ctx: ctx, done: g.observe(target("messages"))}
+	_, chatErr := chat.Next(ctx)
+	_, msgErr := messages.Next(ctx)
+	chat.Close()
+	messages.Close()
+	elapsed := time.Since(start)
+	close(store.release)
+	service.Shutdown(ctx)
+	if elapsed > 500*time.Millisecond || chatErr != io.ErrUnexpectedEOF || msgErr != io.ErrUnexpectedEOF || store.writes != 3 {
+		t.Fatalf("elapsed=%v chat=%v messages=%v writes=%d", elapsed, chatErr, msgErr, store.writes)
 	}
 }

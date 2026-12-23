@@ -8,6 +8,7 @@ import (
 )
 
 type Service struct {
+	persistence
 	dirty   map[TargetID]bool
 	active  map[TargetID]int
 	mu      sync.Mutex
@@ -25,6 +26,7 @@ func New(store Store, p Policy, now func() time.Time) *Service {
 		now = time.Now
 	}
 	s := &Service{store: store, policy: p, now: now, records: map[TargetID]Record{}, dirty: map[TargetID]bool{}, active: map[TargetID]int{}}
+	s.pending = make(map[TargetID]*pendingWrite)
 	s.key, s.err = store.LoadHealthKey(context.Background())
 	if s.err != nil {
 		return s
@@ -48,6 +50,9 @@ func (s *Service) Begin(id TargetID) uint64 {
 	defer s.mu.Unlock()
 	s.seq++
 	s.active[id]++
+	if p := s.pending[id]; p != nil && p.remove {
+		s.enqueueLocked(id, false)
+	}
 	return s.seq
 }
 func clone(r Record) Record {
@@ -96,6 +101,19 @@ func (s *Service) Warning() bool {
 	return s.err != nil || len(s.dirty) > 0
 }
 func (s *Service) Observe(ctx context.Context, id TargetID, seq uint64, o Outcome) error {
+	if err := s.ObserveAsync(id, seq, o); err != nil {
+		return err
+	}
+	return s.Wait(ctx, id)
+}
+
+func (s *Service) ObserveAsync(id TargetID, seq uint64, o Outcome) error {
+	return s.ObserveAttempt(id, seq, o, nil)
+}
+
+// ObserveAttempt updates eligibility immediately. Inference releases its
+// write after recording the request, or before starting a fallback attempt.
+func (s *Service) ObserveAttempt(id TargetID, seq uint64, o Outcome, write *AttemptWrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active[id] > 0 {
@@ -157,16 +175,19 @@ func (s *Service) Observe(ctx context.Context, id TargetID, seq uint64, o Outcom
 		}
 	}
 	s.records[id] = r
-	return s.persist(ctx, r)
+	if !write.hold(s, id, seq) {
+		s.enqueueLocked(id, false)
+	}
+	return nil
 }
 
 // DeferProbe keeps an ignored probe result isolated without inventing a health failure.
-func (s *Service) DeferProbe(ctx context.Context, id TargetID, seq uint64) error {
+func (s *Service) DeferProbe(id TargetID, seq uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.records[id]
 	if !ok || r.State != Isolated || seq < r.AppliedSequence {
-		return nil
+		return
 	}
 	delay := r.Backoff * 2
 	if delay <= 0 {
@@ -183,7 +204,7 @@ func (s *Service) DeferProbe(ctx context.Context, id TargetID, seq uint64) error
 	r.NextProbe = &t
 	r.UpdatedAt = s.now()
 	s.records[id] = r
-	return s.persist(ctx, r)
+	s.enqueueLocked(id, false)
 }
 func summary(k Kind) string {
 	switch k {
@@ -202,45 +223,4 @@ func (s *Service) jitter(d time.Duration) time.Duration {
 		return s.policy.MaxBackoff
 	}
 	return d + extra
-}
-func (s *Service) persist(ctx context.Context, r Record) error {
-	e := s.store.SaveHealth(ctx, r)
-	if e != nil {
-		s.dirty[r.ID] = true
-	} else {
-		delete(s.dirty, r.ID)
-	}
-	return e
-}
-
-// Maintain retries failed writes and removes inactive obsolete generations only.
-func (s *Service) Maintain(ctx context.Context, current map[TargetID]bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return
-	}
-	for id := range s.dirty {
-		if ctx.Err() != nil {
-			return
-		}
-		_ = s.persist(ctx, s.records[id])
-	}
-	remover, ok := s.store.(interface {
-		DeleteHealth(context.Context, TargetID) error
-	})
-	if !ok {
-		return
-	}
-	for id, r := range s.records {
-		if ctx.Err() != nil {
-			return
-		}
-		if !current[id] && s.active[id] == 0 && !s.dirty[id] && r.UpdatedAt.Before(s.now().Add(-7*24*time.Hour)) {
-			if remover.DeleteHealth(ctx, id) == nil {
-				delete(s.records, id)
-				delete(s.active, id)
-			}
-		}
-	}
 }

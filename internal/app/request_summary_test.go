@@ -228,7 +228,15 @@ func TestRequestSummaryThroughCLI(t *testing.T) {
 						}
 						return
 					}
-					t.Fatalf("CLI records.list did not return request %s", requestID)
+					var status struct {
+						Data struct {
+							Storage json.RawMessage `json:"record_storage"`
+						} `json:"data"`
+					}
+					if err := json.Unmarshal([]byte(runCLI(t, "{}", "call", "status.get", "--json", "-")), &status); err != nil {
+						t.Fatal(err)
+					}
+					t.Fatalf("CLI records.list did not return request %s, record_storage=%s", requestID, status.Data.Storage)
 				})
 			}
 		}

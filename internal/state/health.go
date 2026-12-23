@@ -79,15 +79,29 @@ func (s *Store) SaveHealth(ctx context.Context, r health.Record) error {
 	if e != nil {
 		return health.ErrUnavailable
 	}
-	_, e = s.db.ExecContext(ctx, "INSERT INTO health_records(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", string(r.ID), string(b))
-	if e != nil {
-		return health.ErrUnavailable
-	}
-	return nil
+	return s.writeHealth(ctx, "INSERT INTO health_records(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", string(r.ID), string(b))
 }
 func (s *Store) DeleteHealth(ctx context.Context, id health.TargetID) error {
-	_, e := s.db.ExecContext(ctx, "DELETE FROM health_records WHERE id=?", string(id))
-	if e != nil {
+	return s.writeHealth(ctx, "DELETE FROM health_records WHERE id=?", string(id))
+}
+
+// Never hold the shared connection waiting for a SQLite writer or a
+// rollback-journal commit lock. Health retries use the latest memory state.
+func (s *Store) writeHealth(ctx context.Context, query string, args ...any) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return health.ErrUnavailable
+	}
+	defer conn.Close()
+	var original int64
+	if conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&original) != nil {
+		return health.ErrUnavailable
+	}
+	defer restoreBusyTimeout(conn, original)
+	if _, err = conn.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		return health.ErrUnavailable
+	}
+	if _, err = conn.ExecContext(ctx, query, args...); err != nil {
 		return health.ErrUnavailable
 	}
 	return nil

@@ -339,6 +339,9 @@ func (f *proxyHealthHarness) requireState(t *testing.T, id health.TargetID, want
 	if want == health.Isolated && (record.NextProbe == nil || record.NextProbe.After(time.Now())) {
 		t.Fatal("test clock did not make isolated probe due")
 	}
+	if err := f.h.gate.Service.Wait(f.ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	rows, err := f.store.LoadHealth(f.ctx)
 	if err != nil {
 		t.Fatal(err)

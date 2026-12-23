@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/zerone-agents/jev-model-router/contracts"
+	"github.com/zerone-agents/jev-model-router/internal/health"
 )
 
 type ProviderProtocol string
@@ -233,9 +234,10 @@ type PreparedCredential interface {
 	Close() error
 }
 type Target struct {
-	Prepared PreparedCredential `json:"-"`
-	Provider Provider           `json:"-"`
-	Model    Model              `json:"-"`
+	HealthWrite *health.AttemptWrite `json:"-"`
+	Prepared    PreparedCredential   `json:"-"`
+	Provider    Provider             `json:"-"`
+	Model       Model                `json:"-"`
 }
 type Completion struct {
 	ID      string   `json:"id"`

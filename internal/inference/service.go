@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
+	"github.com/zerone-agents/jev-model-router/internal/health"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
 
@@ -22,6 +23,7 @@ type Service struct {
 	DecisionTimeout time.Duration
 }
 type Request struct {
+	healthWrite     *health.AttemptWrite
 	OnRetry         func() error
 	snapshot        *routing.Snapshot
 	options         routing.PlanOptions
@@ -104,6 +106,7 @@ func (r *Request) Finish(err error) {
 			r.record.CandidateExclusionsTruncated = failure.CandidateExclusionsTruncated
 		}
 	}
+	defer r.healthWrite.Release()
 	r.service.Recorder.Save(r.record)
 }
 

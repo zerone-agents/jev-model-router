@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
+	"github.com/zerone-agents/jev-model-router/internal/health"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"time"
 )
@@ -98,6 +99,8 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 			a.Stage = "generation"
 			a.EffectiveEffort = plan.EffectiveEffort
 			r.record.EffectiveEffort = plan.EffectiveEffort
+			r.healthWrite = &health.AttemptWrite{}
+			plan.Target.HealthWrite = r.healthWrite
 			result = run(failurecapture.WithAttempt(r.ctx, index), plan, index)
 		}
 		plan.Close()
@@ -130,6 +133,7 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 		if !enabled || index == 2 || err != nil || result.Committed || !result.RetryableGenerationFailure || context.Cause(r.ctx) != nil || r.parent.Err() != nil {
 			return r.wrap(result.Err)
 		}
+		r.healthWrite.Release()
 		if r.OnRetry != nil {
 			if e := r.OnRetry(); e != nil {
 				return r.wrap(e)
