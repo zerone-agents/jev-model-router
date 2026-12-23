@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
@@ -25,11 +27,45 @@ func (s *Store) Append(ctx context.Context, r routing.Record) error {
 	if e != nil {
 		return storageError()
 	}
-	tx, e := s.db.BeginTx(ctx, nil)
+	// busy_timeout belongs to the connection, not the transaction. Pin it
+	// through cleanup so other operations never inherit the record budget.
+	conn, e := s.db.Conn(ctx)
+	if e != nil {
+		return recordStorageError(e)
+	}
+	defer conn.Close()
+	deadline, bounded := ctx.Deadline()
+	var original int64
+	if bounded {
+		if e := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&original); e != nil {
+			return recordStorageError(e)
+		}
+		defer restoreBusyTimeout(conn, original)
+	}
+	tx, e := conn.BeginTx(ctx, nil)
 	if e != nil {
 		return recordStorageError(e)
 	}
 	defer tx.Rollback()
+
+	// SQLite's busy handler can outlive context cancellation, and the
+	// driver commits with a background context. Charge each lock wait to
+	// the same deadline, including time already spent acquiring the pool.
+	limitWait := func() error {
+		if !bounded {
+			return nil
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return context.DeadlineExceeded
+		}
+		ms := min(original, left.Milliseconds())
+		_, err := tx.ExecContext(ctx, "PRAGMA busy_timeout="+strconv.FormatInt(ms, 10))
+		return err
+	}
+	if e := limitWait(); e != nil {
+		return recordStorageError(e)
+	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO routing_records(request_id,created_ns,body) VALUES(?,?,?)`, r.RequestID, r.CreatedAt.UnixNano(), string(b))
 	if e != nil {
 		return recordStorageError(e)
@@ -37,16 +73,30 @@ func (s *Store) Append(ctx context.Context, r routing.Record) error {
 
 	// The counter and insert/delete triggers run inside this transaction. Usually
 	// this removes zero or one row, with no full-table count or deep offset scan.
+	if e := limitWait(); e != nil {
+		return recordStorageError(e)
+	}
 	_, e = tx.ExecContext(ctx, `DELETE FROM routing_records WHERE sequence IN
  (SELECT sequence FROM routing_records ORDER BY sequence LIMIT
  MAX(0,(SELECT total FROM routing_record_count WHERE id=1)-?))`, s.recordLimit)
 	if e != nil {
 		return recordStorageError(e)
 	}
+	if e := limitWait(); e != nil {
+		return recordStorageError(e)
+	}
 	if e = tx.Commit(); e != nil {
 		return recordStorageError(e)
 	}
 	return nil
+}
+
+func restoreBusyTimeout(conn *sql.Conn, ms int64) {
+	// Cleanup must run even when the recording context expired. Discard
+	// the connection on failure without retrying an already committed write.
+	if _, err := conn.ExecContext(context.Background(), "PRAGMA busy_timeout="+strconv.FormatInt(ms, 10)); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }
 
 // ConfigureRecordLimit is called once before serving requests. Existing excess
