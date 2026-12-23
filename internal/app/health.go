@@ -70,13 +70,13 @@ func (h *healthRuntime) test(ctx context.Context, id string, automatic bool) (ma
 	// Ignored probe failures still need a future retry; never manufacture failure observations.
 	after, _ := h.gate.Service.Get(t.HealthIdentity())
 	if e != nil && after.State == health.Isolated && after.AppliedSequence == before.AppliedSequence {
-		save, c := context.WithTimeout(context.Background(), time.Second)
-		_ = h.gate.Service.DeferProbe(save, t.HealthIdentity(), before.AppliedSequence)
-		c()
+		h.gate.Service.DeferProbe(t.HealthIdentity(), before.AppliedSequence)
 		after, _ = h.gate.Service.Get(t.HealthIdentity())
 	}
 	v := after.View
-	persisted := !h.gate.Service.Warning()
+	save, c := context.WithTimeout(context.Background(), time.Second)
+	defer c()
+	persisted := h.gate.Service.Wait(save, t.HealthIdentity()) == nil && !h.gate.Service.Warning()
 	result := management.TestResult{OK: e == nil, ConfigVersion: version, DurationMillis: time.Since(start).Milliseconds(), Health: &v, Persisted: &persisted}
 	if e != nil {
 		result.Error = management.Failure(e).Error
@@ -87,6 +87,7 @@ func (h *healthRuntime) test(ctx context.Context, id string, automatic bool) (ma
 }
 func jsonNumber(n int) string { b, _ := json.Marshal(n); return string(b) }
 func (h *healthRuntime) tick(ctx context.Context) {
+	h.gate.Service.Retry()
 	if time.Now().After(h.nextMaintenance) {
 		h.maintain(ctx)
 		h.nextMaintenance = time.Now().Add(time.Minute)

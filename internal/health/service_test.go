@@ -87,7 +87,7 @@ func TestIgnoredProbeBackoffAndLongRetry(t *testing.T) {
 		t.Fatal("Retry-After shortened")
 	}
 	seq := r.AppliedSequence
-	s.DeferProbe(context.Background(), "m", seq)
+	s.DeferProbe("m", seq)
 	r, _ = s.Get("m")
 	if r.NextProbe.Before(now.Add(time.Hour)) {
 		t.Fatal("ignored probe shortened prior Retry-After")

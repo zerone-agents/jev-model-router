@@ -308,6 +308,20 @@ model. Tests send fixed text and may incur provider charges. They update health,
 not configuration versions. `status.get` reports `health_degraded` warnings when
 health storage cannot be used reliably. Missing health is not an unknown result.
 
+Health observations affect Auto selection immediately in memory. Inference
+responses and stream terminators do not wait for a health write. One worker
+serializes writes and retirement for up to 256 pending target identities,
+coalescing repeated changes to each target. SQLite lock contention fails the
+write immediately. Failed or overflowed writes raise `health_degraded` until
+the latest state is saved. The next observation or health scheduler tick
+retries pending failures. Record and maintenance warnings remain independent.
+
+`models.test` waits up to one second for confirmation before reporting
+`persisted`. On graceful shutdown the router makes a best-effort retry and
+allows two seconds to drain health writes. A crash, storage failure or expired
+drain deadline can lose recent changes. Restart restores the last committed
+state for each target.
+
 Startup JSON keys and corresponding `JEV_ROUTER_` uppercase environment variables:
 
 | JSON key | Default | Meaning |

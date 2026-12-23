@@ -10,7 +10,6 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"time"
 )
 
 func (g *bifrostGenerator) SetHealth(s *health.Service) { g.health = s }
@@ -26,10 +25,7 @@ func (g *bifrostGenerator) observe(t routing.Target) func(context.Context, error
 			if cause := context.Cause(ctx); cause != nil {
 				e = cause
 			}
-			// Observations survive caller cancellation but cannot stall a response indefinitely.
-			save, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			_ = g.health.Observe(save, id, seq, routing.HealthOutcome(e))
+			_ = g.health.ObserveAsync(id, seq, routing.HealthOutcome(e))
 		})
 	}
 }
