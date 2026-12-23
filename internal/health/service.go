@@ -108,6 +108,12 @@ func (s *Service) Observe(ctx context.Context, id TargetID, seq uint64, o Outcom
 }
 
 func (s *Service) ObserveAsync(id TargetID, seq uint64, o Outcome) error {
+	return s.ObserveAttempt(id, seq, o, nil)
+}
+
+// ObserveAttempt updates eligibility immediately. Inference releases its
+// write after recording the request, or before starting a fallback attempt.
+func (s *Service) ObserveAttempt(id TargetID, seq uint64, o Outcome, write *AttemptWrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active[id] > 0 {
@@ -169,7 +175,9 @@ func (s *Service) ObserveAsync(id TargetID, seq uint64, o Outcome) error {
 		}
 	}
 	s.records[id] = r
-	s.enqueueLocked(id, false)
+	if !write.hold(s, id, seq) {
+		s.enqueueLocked(id, false)
+	}
 	return nil
 }
 

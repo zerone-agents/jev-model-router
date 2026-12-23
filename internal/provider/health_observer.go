@@ -25,7 +25,7 @@ func (g *bifrostGenerator) observe(t routing.Target) func(context.Context, error
 			if cause := context.Cause(ctx); cause != nil {
 				e = cause
 			}
-			_ = g.health.ObserveAsync(id, seq, routing.HealthOutcome(e))
+			_ = g.health.ObserveAttempt(id, seq, routing.HealthOutcome(e), t.HealthWrite)
 		})
 	}
 }

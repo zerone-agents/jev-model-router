@@ -2,10 +2,54 @@ package health
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
 const maxPending = 256
+
+// AttemptWrite orders one generation's health write after its routing record
+// without tying up the worker or holding a copy of the health record.
+type AttemptWrite struct {
+	mu       sync.Mutex
+	released bool
+	service  *Service
+	id       TargetID
+	seq      uint64
+}
+
+func (w *AttemptWrite) hold(s *Service, id TargetID, seq uint64) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.released || w.service != nil {
+		return false
+	}
+	w.service, w.id, w.seq = s, id, seq
+	return true
+}
+
+func (w *AttemptWrite) Release() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.released = true
+	s, id, seq := w.service, w.id, w.seq
+	w.service = nil
+	w.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A later observation may already have persisted or retired this target.
+	if s.records[id].AppliedSequence == seq {
+		s.enqueueLocked(id, false)
+	}
+}
 
 type pendingWrite struct {
 	done   chan struct{}

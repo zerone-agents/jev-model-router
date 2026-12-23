@@ -125,3 +125,22 @@ func TestHealthRetirementSerializesReactivation(t *testing.T) {
 		}
 	}
 }
+
+func TestAttemptWriteLateRelease(t *testing.T) {
+	m := &heldStore{entered: make(chan struct{}), release: make(chan struct{})}
+	close(m.release)
+	s := New(m, DefaultPolicy(), nil)
+	old := &AttemptWrite{}
+	s.ObserveAttempt("m", s.Begin("m"), Outcome{Kind: Permanent}, old)
+	latest := &AttemptWrite{}
+	latest.Release() // A late stream callback can arrive after Finish.
+	s.ObserveAttempt("m", s.Begin("m"), Outcome{Success: true}, latest)
+	if err := s.Wait(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	old.Release()
+	s.Shutdown(context.Background())
+	if len(m.records) != 1 || m.records[0].State != Healthy {
+		t.Fatalf("late release rewrote health: %+v", m.records)
+	}
+}

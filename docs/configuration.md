@@ -309,7 +309,10 @@ not configuration versions. `status.get` reports `health_degraded` warnings when
 health storage cannot be used reliably. Missing health is not an unknown result.
 
 Health observations affect Auto selection immediately in memory. Inference
-responses and stream terminators do not wait for a health write. One worker
+responses and stream terminators do not wait for a health write. The final
+attempt queues its health write after the routing record write returns, even
+if recording fails. A failed attempt releases its write before fallback.
+One worker
 serializes writes and retirement for up to 256 pending target identities,
 coalescing repeated changes to each target. SQLite lock contention fails the
 write immediately. Failed or overflowed writes raise `health_degraded` until
