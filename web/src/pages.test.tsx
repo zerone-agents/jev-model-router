@@ -29,7 +29,9 @@ it("shows readiness separately from actual upstream health", async () => {
   );
   expect(await screen.findByText("Ready")).toBeInTheDocument();
   expect(screen.getByText(/not an upstream health check/)).toBeInTheDocument();
-  expect(screen.getByText("Healthy models").nextElementSibling).toHaveTextContent("1");
+  expect(
+    screen.getByText("Healthy models").nextElementSibling,
+  ).toHaveTextContent("1");
   expect(screen.getByText(/degraded/i)).toBeInTheDocument();
 });
 it("empty records do not fabricate metrics", async () => {
@@ -343,7 +345,9 @@ it("shows effort badges without duplicating reasoning in other tags", async () =
   );
   expect(await screen.findByText("tools: false")).toBeInTheDocument();
   expect(screen.queryByText(/^reasoning:/)).not.toBeInTheDocument();
-  expect(screen.getByText("high", { selector: ".effort-tags .badge" })).toBeInTheDocument();
+  expect(
+    screen.getByText("high", { selector: ".effort-tags .badge" }),
+  ).toBeInTheDocument();
 });
 
 it("shows selection time and summaries with numbered record pagination", async () => {
@@ -385,20 +389,12 @@ it("shows selection time and summaries with numbered record pagination", async (
     />,
   );
   await screen.findByText("request-0");
-  expect(screen.getByText("12 ms")).toBeInTheDocument();
+  expect(screen.queryByText("12 ms")).toBeNull();
   expect(screen.queryByText("912 ms")).toBeNull();
   expect(document.querySelector("script")).toBeNull();
   expect(screen.getByText("<script>摘要</script>")).toBeInTheDocument();
   expect(screen.getAllByRole("columnheader").map((x) => x.textContent)).toEqual(
-    [
-      "Request / time",
-      "Request summary",
-      "Selected model",
-      "Reasoning effort",
-      "Path",
-      "Model selection time",
-      "Result",
-    ],
+    ["Query / time", "Query summary", "Turns", "Latest model", "Latest result"],
   );
   expect(screen.getByText("41 records")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Page 3" }));
@@ -407,6 +403,7 @@ it("shows selection time and summaries with numbered record pagination", async (
   await user.click(screen.getByRole("menuitemradio", { name: "10 / page" }));
   await screen.findByText("request-0");
   expect(JSON.parse(fetcher.mock.calls.at(-1)![1].body).input).toEqual({
+    group_by: "query",
     offset: 0,
     limit: 10,
   });
@@ -423,6 +420,7 @@ it("shows selection time and summaries with numbered record pagination", async (
   await user.click(screen.getByRole("button", { name: "Refresh" }));
   await screen.findByText("request-0");
   expect(JSON.parse(fetcher.mock.calls.at(-1)![1].body).input).toEqual({
+    group_by: "query",
     offset: 0,
     limit: 10,
   });
@@ -435,6 +433,7 @@ it("shows recorded effort without inferring legacy values", async () => {
         records: [
           {
             request_id: "new-effort",
+            path: "tool_continuation_reuse",
             model_id: "model-a",
             effective_effort: "low",
             outcome: "success",
@@ -448,11 +447,17 @@ it("shows recorded effort without inferring legacy values", async () => {
       onError={() => {}}
     />,
   );
-  expect(
-    await screen.findByRole("columnheader", { name: "Reasoning effort" }),
-  ).toBeInTheDocument();
-  const current = screen.getByText("new-effort").closest("tr")!;
-  const legacy = screen.getByText("old-effort").closest("tr")!;
-  expect(current.children[3]).toHaveTextContent("low");
-  expect(legacy.children[3]).toHaveTextContent("—");
+  const { default: userEvent } = await import("@testing-library/user-event");
+  const toggle = await screen.findByRole("button", { name: "new-effort" });
+  expect(screen.queryByText("Reuse")).toBeNull();
+  await userEvent.click(toggle);
+  expect(await screen.findByText("Reuse")).toBeInTheDocument();
+  expect(screen.getByText("Turn 1").closest("summary")).toHaveTextContent(
+    "low",
+  );
+  expect(screen.getByText("Turn 2").closest("summary")).not.toHaveTextContent(
+    "low",
+  );
+  await userEvent.click(toggle);
+  expect(screen.queryByText("Turn 1")).toBeNull();
 });

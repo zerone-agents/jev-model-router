@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
 	"github.com/zerone-agents/jev-model-router/internal/health"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"time"
 )
@@ -83,11 +84,16 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 			return r.wrap(terminalError(r.ctx, e))
 		}
 		start := time.Now()
-		r.options = routing.PlanOptions{ExcludedModelIDs: excluded, Retry: retry, PrivacyChecked: privacyChecked, LocalOnly: localOnly}
+		r.options = routing.PlanOptions{Turn: r.Turn, CheckEffort: r.CheckEffort, ExcludedModelIDs: excluded, Retry: retry, PrivacyChecked: privacyChecked, LocalOnly: localOnly}
 		r.current = index
 		before := r.record.DecisionMillis
 		plan, err := r.PlanPrepared(req, check, estimate, summary)
-		a := AttemptSummary{DecisionUsage: plan.RecordedDecisionUsage(), Index: index, Stage: "routing", ModelID: plan.ModelID, Path: plan.Path, DecisionMillis: r.record.DecisionMillis - before, Outcome: "error"}
+		r.currentReuse = plan.Reuse
+		if index == 1 {
+			r.record.Reuse = plan.Reuse
+			r.record.QueryID = r.Turn.QueryID(r.record.RequestID)
+		}
+		a := AttemptSummary{Reuse: plan.Reuse, DecisionUsage: plan.RecordedDecisionUsage(), Index: index, Stage: "routing", ModelID: plan.ModelID, Path: plan.Path, DecisionMillis: r.record.DecisionMillis - before, Outcome: "error"}
 		if index == 1 {
 			a.DecisionUsage.Invocations += privacyUsage.Invocations
 			a.DecisionUsage.InputTokens += privacyUsage.InputTokens
@@ -102,6 +108,10 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 			r.healthWrite = &health.AttemptWrite{}
 			plan.Target.HealthWrite = r.healthWrite
 			result = run(failurecapture.WithAttempt(r.ctx, index), plan, index)
+		}
+		var winner reuse.Decision
+		if result.Err == nil && r.Turn != nil {
+			winner = reuse.Decision{QueryID: r.record.QueryID, Version: plan.ConfigVersion, Model: plan.ModelID, Target: string(plan.Target.HealthIdentity()), Effort: plan.EffectiveEffort}
 		}
 		plan.Close()
 		result.Err = terminalError(r.ctx, result.Err)
@@ -128,6 +138,7 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 		r.record.Attempts = append(r.record.Attempts, a)
 		r.diagnostics = append(r.diagnostics, d)
 		if result.Err == nil {
+			r.Turn.Complete(winner)
 			return nil
 		}
 		if !enabled || index == 2 || err != nil || result.Committed || !result.RetryableGenerationFailure || context.Cause(r.ctx) != nil || r.parent.Err() != nil {

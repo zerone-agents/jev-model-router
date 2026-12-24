@@ -282,3 +282,48 @@ func TestPrivacyRecordsFilterBeforePagination(t *testing.T) {
 		t.Fatalf("all %+v %v", all, err)
 	}
 }
+
+func TestRecordQueryPagination(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "db"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for n, q := range []string{"first", "other", "first", "", "first"} {
+		if e := s.Append(ctx, routing.Record{RequestID: fmt.Sprint(n), CreatedAt: time.Now(), QueryID: q, RequestSummary: "same"}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	page := func(cursor string, f RecordFilter) RecordPage {
+		p, e := s.FilterRecords(ctx, cursor, 1, 0, f)
+		if e != nil || len(p.Records) != 1 {
+			t.Fatalf("%+v %v", p, e)
+		}
+		return p
+	}
+	groups := RecordFilter{GroupBy: "query"}
+	p := page("", groups)
+	if p.Total != 3 || p.Records[0].TurnCount != 3 || p.Records[0].RequestID != "4" {
+		t.Fatal(p)
+	}
+	p = page(p.NextCursor, groups)
+	if p.Records[0].QueryID != "3" {
+		t.Fatal(p)
+	}
+	p = page(p.NextCursor, groups)
+	if p.Records[0].QueryID != "other" || p.NextCursor != "" {
+		t.Fatal(p)
+	}
+	cursor := ""
+	for _, id := range []string{"0", "2", "4"} {
+		p = page(cursor, RecordFilter{QueryID: "first"})
+		if p.Total != 3 || p.Records[0].RequestID != id {
+			t.Fatal(p)
+		}
+		cursor = p.NextCursor
+	}
+	if cursor != "" {
+		t.Fatal(cursor)
+	}
+}

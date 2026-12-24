@@ -81,6 +81,62 @@
             "maintenance"
           ],
           "additionalProperties": false
+        },
+        "reuse": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "available": {
+              "type": "boolean"
+            },
+            "ttl_seconds": {
+              "type": "number",
+              "minimum": 0
+            },
+            "max_entries": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "entries": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "misses": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "invalidations": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "evictions": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "selection_calls_saved": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "enabled",
+            "available",
+            "ttl_seconds",
+            "max_entries",
+            "entries",
+            "hits",
+            "misses",
+            "invalidations",
+            "evictions",
+            "selection_calls_saved"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -2371,7 +2427,8 @@
             "explicit",
             "single_candidate",
             "jev_choice",
-            "context_estimate_fallback"
+            "context_estimate_fallback",
+            "tool_continuation_reuse"
           ]
         },
         "decision_usage": {
@@ -2600,6 +2657,61 @@
             ],
             "additionalProperties": false
           }
+        },
+        "reuse": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "disabled",
+                "not_applicable",
+                "miss",
+                "invalidated",
+                "hit"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "new_input",
+                "mixed_input",
+                "fallback",
+                "not_found",
+                "expired",
+                "history_mismatch",
+                "incomplete_results",
+                "ambiguous",
+                "unsupported_shape",
+                "unavailable",
+                "config_changed",
+                "target_changed",
+                "ineligible",
+                "privacy_restricted",
+                "isolated",
+                "capacity",
+                "capability",
+                "effort_changed"
+              ]
+            },
+            "age_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "remaining_ttl_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "selection_call_saved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "status",
+            "selection_call_saved"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -2731,10 +2843,29 @@
           "type": "integer",
           "minimum": 0,
           "description": "Zero-based offset; a nonzero offset cannot be combined with a nonempty cursor."
+        },
+        "group_by": {
+          "type": "string",
+          "enum": [
+            "query"
+          ],
+          "description": "Page queries by latest retained turn. Each representative is the latest record with turn_count. Total counts queries."
+        },
+        "query_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Return retained turns of one query in ascending record sequence. Omit group_by."
         }
       },
       "required": [],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "group_by",
+          "query_id"
+        ]
+      }
     },
     "output_schema": {
       "type": "object",
@@ -2899,6 +3030,61 @@
                     "effective_effort": {
                       "type": "string",
                       "description": "Outgoing effort for this generation attempt; omitted for historical records or when unset."
+                    },
+                    "reuse": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "disabled",
+                            "not_applicable",
+                            "miss",
+                            "invalidated",
+                            "hit"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "explicit",
+                            "new_input",
+                            "mixed_input",
+                            "fallback",
+                            "not_found",
+                            "expired",
+                            "history_mismatch",
+                            "incomplete_results",
+                            "ambiguous",
+                            "unsupported_shape",
+                            "unavailable",
+                            "config_changed",
+                            "target_changed",
+                            "ineligible",
+                            "privacy_restricted",
+                            "isolated",
+                            "capacity",
+                            "capability",
+                            "effort_changed"
+                          ]
+                        },
+                        "age_ms": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "remaining_ttl_ms": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "selection_call_saved": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "selection_call_saved"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -2966,6 +3152,70 @@
                 "enum": [
                   "classification_unavailable"
                 ]
+              },
+              "reuse": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "disabled",
+                      "not_applicable",
+                      "miss",
+                      "invalidated",
+                      "hit"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "explicit",
+                      "new_input",
+                      "mixed_input",
+                      "fallback",
+                      "not_found",
+                      "expired",
+                      "history_mismatch",
+                      "incomplete_results",
+                      "ambiguous",
+                      "unsupported_shape",
+                      "unavailable",
+                      "config_changed",
+                      "target_changed",
+                      "ineligible",
+                      "privacy_restricted",
+                      "isolated",
+                      "capacity",
+                      "capability",
+                      "effort_changed"
+                    ]
+                  },
+                  "age_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "remaining_ttl_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "selection_call_saved": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "status",
+                  "selection_call_saved"
+                ],
+                "additionalProperties": false
+              },
+              "query_id": {
+                "type": "string",
+                "description": "Router-assigned root request ID. Standalone or legacy requests use their own ID."
+              },
+              "turn_count": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Retained turn count for grouped rows only."
               }
             },
             "required": [
@@ -2996,7 +3246,14 @@
     "risk": "L0",
     "availability": "implemented_when_registered",
     "examples": [
-      {}
+      {},
+      {
+        "group_by": "query",
+        "limit": 20
+      },
+      {
+        "query_id": "example-query"
+      }
     ],
     "write": false
   },
@@ -3396,6 +3653,44 @@
       {
         "request_id": "EXAMPLE_REQUEST"
       }
+    ],
+    "write": false
+  },
+  {
+    "id": "reuse.clear",
+    "description": "Clear all tool continuation associations on this instance. Each invocation advances the generation. Never blindly retry after an uncertain result. No configuration write or SQL receipt.",
+    "role": "settings",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "removed",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "side_effects": [
+      "clears_instance_reuse_cache"
+    ],
+    "risk": "L1",
+    "availability": "available",
+    "examples": [
+      {}
     ],
     "write": false
   }

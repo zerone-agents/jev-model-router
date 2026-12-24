@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/zerone-agents/jev-model-router/contracts"
 	"github.com/zerone-agents/jev-model-router/internal/health"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ type ConfigStore interface {
 }
 type Handler func(context.Context, string, Call) (Result, error)
 type Service struct {
+	Reuse                  *reuse.Cache
 	Fallback               map[string]any
 	Health                 *routing.HealthGate
 	store                  ConfigStore
@@ -147,6 +149,9 @@ func (s *Service) Execute(ctx context.Context, principal string, c Call) (Result
 		}
 		captureDegraded := s.FailureCaptureDegraded != nil && s.FailureCaptureDegraded()
 		data := map[string]any{"failure_capture_degraded": captureDegraded, "version": cfg.Version, "ready": n > 0 && ((n == 1 && !needsDecision) || cfg.Decision.Model != ""), "enabled_models": n, "records_degraded": degraded, "auto_fallback": s.Fallback}
+		if s.Reuse != nil {
+			data["reuse"] = s.Reuse.Stats()
+		}
 		if recordStorage != nil {
 			data["record_storage"] = *recordStorage
 		}

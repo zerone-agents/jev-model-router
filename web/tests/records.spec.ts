@@ -47,7 +47,7 @@ test("real routing records show summaries, selection timing and numbered pages",
     .getByRole("button", { name: "Routing records", exact: true })
     .click();
   await expect(
-    page.getByRole("columnheader", { name: "Model selection time" }),
+    page.getByRole("columnheader", { name: "Query / time" }),
   ).toBeVisible();
   await expect(page.locator("tbody tr")).toHaveCount(20);
   await expect(
@@ -71,7 +71,7 @@ test("real routing records show summaries, selection timing and numbered pages",
   await expect(page.locator("tbody tr")).toHaveCount(10);
   await page.getByRole("button", { name: "Switch language" }).click();
   await expect(
-    page.getByRole("columnheader", { name: "选模型耗时" }),
+    page.getByRole("columnheader", { name: "Query / 时间" }),
   ).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("records-desktop.png"),
@@ -85,4 +85,38 @@ test("real routing records show summaries, selection timing and numbered pages",
     path: testInfo.outputPath("records-mobile.png"),
     fullPage: true,
   });
+});
+
+test("reuse badge translates and keeps raw diagnostics", async ({ page }) => {
+  await page.route("**/call/records.list", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.records = [
+      {
+        request_id: "tool-follow-up",
+        query_id: "tool-root",
+        turn_count: 1,
+        path: "tool_continuation_reuse",
+        reuse: { status: "hit", selection_call_saved: true },
+        outcome: "success",
+      },
+    ];
+    json.data.total = 1;
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/dashboard/");
+  await page.getByLabel("Settings credential").fill("ui-test-settings");
+  await page
+    .getByRole("button", { name: "Connect to instance", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Routing records", exact: true })
+    .click();
+  await page.getByRole("button", { name: "tool-root" }).click();
+  await expect(page.getByText("Reuse", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Switch language" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByText("复用", { exact: true })).toBeVisible();
+  await page.getByText("Turn 1", { exact: true }).click();
+  await expect(page.getByText(/selection_call_saved/)).toBeVisible();
 });

@@ -382,3 +382,19 @@ Failure capture exports may include confidential original request bodies
 under `original_requests`. Decode `bytes_base64` for byte-exact inspection
 and check each body's state before using it. Treat exports as sensitive and
 avoid printing or sharing original payloads unless authorized.
+
+## Diagnose Auto tool continuations
+
+Use Settings and inspect the current instance before considering a clear.
+
+```sh
+printf '{}' | jev-router call status.get --json -
+jev-router call route.inspect --json continuation.json
+printf '{"limit":10}' | jev-router call records.list --json -
+```
+
+Supply the full Chat history and all direct tool results in continuation.json. Inspection can call the decision service but never generates or warms the cache. For Messages check real request IDs in records. Compare the initial `reuse` with each attempt and the final path. A hit skips model and effort selection. Privacy classification and fallback may still incur calls. Check `selection_calls_saved` separately from hits. Shared credentials cannot distinguish identical histories from different users.
+
+When asked to clear, run `printf '{}' | jev-router call reuse.clear --json -` once per intended replica. Check `removed`, `generation` and the subsequent status. This operation preserves configuration and counters. Avoid automatic retry after an uncertain outcome because it could erase new entries. Use explicit selection when signed history requires a stable model across restarts.
+
+For a Query overview, call `records.list` with `{"group_by":"query","limit":20}`. Each row summarizes the latest retained Turn and includes `turn_count`. To inspect the full sequence, replace the grouping option with `{"query_id":"<returned ID>","limit":20}` and follow `next_cursor` until empty. Use the individual Turn's `request_id` for failure capture. Identical summaries alone never join two records.

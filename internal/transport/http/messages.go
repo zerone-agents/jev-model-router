@@ -52,6 +52,7 @@ func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 	w, r, finishCapture := beginFailureCapture(w, r, s.store, s.limits.MaxBodyBytes)
 	id := w.Header().Get("X-Request-ID")
 	execution := s.inference.Begin(r.Context(), id)
+	execution.Turn = s.planner.Reuse.Begin(false)
 	var finalErr error
 	defer func() { execution.Finish(finalErr); finishCapture(finalErr) }()
 	fail := func(err error) { finalErr = err; writeMessagesError(w, err, id) }
@@ -93,6 +94,17 @@ func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 	started := false
 	projection := prepared.Projection()
 	projection.SetPrivacyInput(body)
+	execution.Turn.Input(body, projection.Model == "auto", true)
+	execution.CheckEffort = func(t routing.Target, e string) error {
+		effective, err := prepared.WithEffectiveEffort(e)
+		if err != nil {
+			return err
+		}
+		return effective.Check(t)
+	}
+	if execution.Turn != nil {
+		w = observedResponse{w, execution.Turn}
+	}
 	finalErr = execution.Execute(projection, prepared.Check, prepared.Estimate, prepared.Summary(), func(attemptCtx context.Context, plan routing.Plan, _ int) inference.AttemptResult {
 		effective, err := prepared.WithEffectiveEffort(plan.EffectiveEffort)
 		if err == nil {

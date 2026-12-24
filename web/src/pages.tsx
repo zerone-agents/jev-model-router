@@ -427,20 +427,174 @@ function recordTimeFormatter(lang: Lang) {
     return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
   };
 }
+type TurnRecord = {
+  request_id: string;
+  query_id?: string;
+  turn_count?: number;
+  created_at?: string;
+  request_summary?: string;
+  model_id?: string;
+  effective_effort?: string;
+  decision_ms?: number;
+  path?: string;
+  outcome?: string;
+};
+type RecordPage = { records: TurnRecord[]; total: number; next_cursor: string };
+
+function TurnResult({ lang, outcome }: { lang: Lang; outcome?: string }) {
+  if (outcome === "success")
+    return (
+      <span className="record-result-success">
+        {text(lang, "Success", "成功")}
+      </span>
+    );
+  if (outcome === "error")
+    return (
+      <span className="record-result-error">
+        {text(lang, "Failed", "失败")}
+      </span>
+    );
+  return <span>{outcome || "—"}</span>;
+}
+
+function QueryTurns({ queryId, ...props }: PageProps & { queryId: string }) {
+  const { lang } = props;
+  const [page, setPage] = useState(1);
+  const [refresh, setRefresh] = useState(0);
+  const limit = 20;
+  const offset = (page - 1) * limit;
+  const { data, loading, error } = useRead<RecordPage>(
+    props,
+    "records.list",
+    { query_id: queryId, limit, offset },
+    refresh,
+  );
+  const format = recordTimeFormatter(lang);
+  if (loading) return <Loading />;
+  if (error)
+    return (
+      <>
+        <ErrorBox lang={lang} error={error} />
+        <button onClick={() => setRefresh((x) => x + 1)}>
+          {text(lang, "Retry", "重试")}
+        </button>
+      </>
+    );
+  return (
+    <div className="query-turns">
+      {data?.records.map((r, i) => (
+        <details key={r.request_id}>
+          <summary>
+            <span className="turn-name">Turn {offset + i + 1}</span>
+            <span className="turn-request">
+              {r.request_id}
+              <small>{format(r.created_at)}</small>
+            </span>
+            <span>{r.model_id || "—"}</span>
+            <span>
+              {r.effective_effort ? (
+                <span className="badge">{r.effective_effort}</span>
+              ) : (
+                "—"
+              )}
+            </span>
+            <span className="badge">
+              {r.path === "tool_continuation_reuse"
+                ? text(lang, "Reuse", "复用")
+                : r.path || "—"}
+            </span>
+            <span>
+              {typeof r.decision_ms === "number" ? r.decision_ms + " ms" : "—"}
+            </span>
+            <TurnResult lang={lang} outcome={r.outcome} />
+          </summary>
+          <pre>{JSON.stringify(r, null, 2)}</pre>
+        </details>
+      ))}
+      {!data?.records.length && (
+        <p>{text(lang, "No retained turns.", "暂无保留的 Turn。")}</p>
+      )}
+      {(page > 1 || !!data?.next_cursor) && (
+        <div className="pager">
+          <button disabled={page === 1} onClick={() => setPage(page - 1)}>
+            {text(lang, "Previous", "上一页")}
+          </button>
+          <button
+            disabled={!data?.next_cursor}
+            onClick={() => setPage(page + 1)}
+          >
+            {text(lang, "Next", "下一页")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+function QueryRow({
+  record: r,
+  format,
+  ...props
+}: PageProps & {
+  record: TurnRecord;
+  format: ReturnType<typeof recordTimeFormatter>;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = r.query_id || r.request_id;
+  const { lang } = props;
+  return (
+    <>
+      <tr className={open ? "query-open" : undefined}>
+        <td>
+          <button
+            type="button"
+            className="query-toggle"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            {id}
+          </button>
+          <small title={r.created_at}>{format(r.created_at)}</small>
+        </td>
+        <td className="request-summary">
+          <span className="request-summary-text">
+            {r.request_summary || "—"}
+          </span>
+        </td>
+        <td>{r.turn_count ?? 1}</td>
+        <td>{r.model_id || "—"}</td>
+        <td>
+          <TurnResult lang={lang} outcome={r.outcome} />
+        </td>
+      </tr>
+      {open && (
+        <tr>
+          <td className="turn-panel" colSpan={5}>
+            <div className="turn-labels">
+              <span>Turn</span>
+              <span>{text(lang, "Request / time", "请求 / 时间")}</span>
+              <span>{text(lang, "Model", "模型")}</span>
+              <span>{text(lang, "Reasoning effort", "推理强度")}</span>
+              <span>{text(lang, "Path", "选择路径")}</span>
+              <span>{text(lang, "Model selection time", "选模型耗时")}</span>
+              <span>{text(lang, "Result", "结果")}</span>
+            </div>
+            <QueryTurns {...props} queryId={id} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
 export function Records(props: PageProps) {
   const { lang } = props;
   const formatTime = recordTimeFormatter(lang);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [refresh, setRefresh] = useState(0);
-  const { data, error, loading } = useRead<{
-    records: Array<Record<string, unknown>>;
-    next_cursor: string;
-    total: number;
-  }>(
+  const { data, error, loading } = useRead<RecordPage>(
     props,
     "records.list",
-    { offset: (page - 1) * pageSize, limit: pageSize },
+    { group_by: "query", offset: (page - 1) * pageSize, limit: pageSize },
     refresh,
   );
   useEffect(() => {
@@ -455,8 +609,8 @@ export function Records(props: PageProps) {
         title={text(lang, "Routing records", "路由记录")}
         description={text(
           lang,
-          "Request excerpts and selection timing. Up to 500 characters from the latest user message are retained.",
-          "查看请求摘要与选模耗时，最多保留最后一条用户消息的 500 字文本。",
+          "Expand a query to see each turn, then select a turn to inspect its JSON.",
+          "展开 Query 查看各轮选模详情，点击 Turn 查看完整记录。",
         )}
       >
         <button
@@ -489,13 +643,11 @@ export function Records(props: PageProps) {
                 <thead>
                   <tr>
                     {[
-                      text(lang, "Request / time", "请求 / 时间"),
-                      text(lang, "Request summary", "请求摘要"),
-                      text(lang, "Selected model", "选定模型"),
-                      text(lang, "Reasoning effort", "推理强度"),
-                      text(lang, "Path", "选择路径"),
-                      text(lang, "Model selection time", "选模型耗时"),
-                      text(lang, "Result", "结果"),
+                      text(lang, "Query / time", "Query / 时间"),
+                      text(lang, "Query summary", "Query 摘要"),
+                      "Turns",
+                      text(lang, "Latest model", "最近模型"),
+                      text(lang, "Latest result", "最近结果"),
                     ].map((x) => (
                       <th key={x}>{x}</th>
                     ))}
@@ -503,58 +655,12 @@ export function Records(props: PageProps) {
                 </thead>
                 <tbody>
                   {data.records.map((r) => (
-                    <tr key={String(r.request_id)}>
-                      <td>
-                        <details>
-                          <summary className="request-id">
-                            {String(r.request_id)}
-                          </summary>
-                          <pre>{JSON.stringify(r, null, 2)}</pre>
-                        </details>
-                        <small title={String(r.created_at ?? "")}>
-                          {formatTime(r.created_at)}
-                        </small>
-                      </td>
-                      <td className="request-summary">
-                        <span className="request-summary-text">
-                          {String(r.request_summary || "—")}
-                        </span>
-                      </td>
-                      <td>{String(r.model_id || "—")}</td>
-                      <td>
-                        {typeof r.effective_effort === "string" &&
-                        r.effective_effort ? (
-                          <span className="badge">{r.effective_effort}</span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td>
-                        <span className="badge">{String(r.path || "—")}</span>
-                      </td>
-                      <td>
-                        {typeof r.decision_ms === "number"
-                          ? `${r.decision_ms} ms`
-                          : "—"}
-                      </td>
-                      <td>
-                        <span
-                          className={
-                            r.outcome === "success"
-                              ? "record-result-success"
-                              : r.outcome === "error"
-                                ? "record-result-error"
-                                : undefined
-                          }
-                        >
-                          {r.outcome === "success"
-                            ? text(lang, "Success", "成功")
-                            : r.outcome === "error"
-                              ? text(lang, "Failed", "失败")
-                              : String(r.outcome || "—")}
-                        </span>
-                      </td>
-                    </tr>
+                    <QueryRow
+                      {...props}
+                      key={r.query_id || r.request_id}
+                      format={formatTime}
+                      record={r}
+                    />
                   ))}
                 </tbody>
               </table>

@@ -1,0 +1,512 @@
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
+	"github.com/zerone-agents/jev-model-router/internal/routing"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type wire = map[string]any
+type loopCounters struct {
+	selects, privacy, generations atomic.Int32
+	restricted                    atomic.Bool
+}
+
+func toolReply(w http.ResponseWriter, anthropic, stream bool, id string) {
+	if stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	if anthropic {
+		if !stream {
+			fmt.Fprintf(w, `{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[{"type":"tool_use","id":%q,"name":"read","input":{"x":1}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`, id)
+			return
+		}
+		for _, event := range []string{
+			`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`,
+			fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":%q,"name":"read","input":{}}}`, id),
+			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"x\":1}"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":1}}`,
+			`{"type":"message_stop"}`} {
+			var ev struct{ Type string }
+			json.Unmarshal([]byte(event), &ev)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, event)
+		}
+		return
+	}
+	if stream {
+		fmt.Fprintf(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":%q,"type":"function","function":{"name":"read","arguments":"{\"x\":1}"}}]},"finish_reason":null}]}
+
+data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`, id)
+		return
+	}
+	fmt.Fprintf(w, `{"id":"c","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":%q,"type":"function","function":{"name":"read","arguments":"{\"x\":1}"}}]},"finish_reason":"tool_calls"}]}`, id)
+}
+
+func toolFixture(t *testing.T, anthropic, enabled, privacy bool) (*instance, *loopCounters) {
+	t.Helper()
+	i := newInstance(t)
+	if !enabled {
+		i.server.Close()
+		i.close()
+		i.cfg.Reuse.Enabled = false
+		i.start()
+	}
+	ctr := new(loopCounters)
+	i.upstream.Close()
+	i.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b wire
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.URL.Path == "/v1/systemone" {
+			q, _ := b["questions"].(wire)
+			if q["privacy"] != nil {
+				ctr.privacy.Add(1)
+				if ctr.restricted.Load() {
+					if !strings.Contains(string(mustJSON(b)), "private-result") {
+						t.Error("classifier did not see new result")
+					}
+					fmt.Fprint(w, `{"answers":{"privacy":{"type":"choice","choice":"sensitive"}},"usage":{"input_tokens":3,"output_tokens":1}}`)
+					return
+				}
+				fmt.Fprint(w, `{"answers":{"privacy":{"type":"choice","choice":"non_sensitive"}},"usage":{"input_tokens":3,"output_tokens":1}}`)
+				return
+			}
+			if q["model"] == nil || q["effort"] == nil {
+				t.Error("missing selection question")
+			}
+			ctr.selects.Add(1)
+			fmt.Fprint(w, `{"answers":{"model":{"type":"choice","choice":"m0"},"effort":{"type":"choice","choice":"high"}},"usage":{"input_tokens":7,"output_tokens":1}}`)
+			return
+		}
+		effort := b["reasoning_effort"]
+		if anthropic {
+			config, _ := b["output_config"].(wire)
+			effort = config["effort"]
+		}
+		if effort != "high" {
+			t.Errorf("unexpected effort %v", effort)
+		}
+		n := ctr.generations.Add(1)
+		toolReply(w, anthropic, b["stream"] == true, fmt.Sprintf("call_%d", n))
+	}))
+	protocol := "openai"
+	if anthropic {
+		protocol = "anthropic"
+	}
+	i.put("providers.put", wire{"id": "p", "base_url": i.upstream.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY", "protocol": protocol})
+	i.put("decision.put", wire{"base_url": i.upstream.URL, "model": "jev", "secret_ref": "env:TEST_PROVIDER_KEY", "location": "local"})
+	for _, id := range []string{"a", "b"} {
+		m := model(id, true)
+		m["capabilities"].(wire)["reasoning"] = []wire{{"reasoning_effort": "low"}, {"reasoning_effort": "high"}}
+		if anthropic {
+			m["upstream_name"] = "claude-test"
+		}
+		i.put("models.put", m)
+	}
+	if privacy {
+		i.put("privacy.put", wire{"enabled": true})
+	}
+	return i, ctr
+}
+func toolInput(native bool) wire {
+	b := wire{"model": "auto", "messages": []wire{{"role": "user", "content": "read"}}}
+	if native {
+		b["max_tokens"] = 2048
+	}
+	return b
+}
+func appendTurn(b wire, native bool, id string) {
+	a := wire{"role": "assistant"}
+	result := wire{"role": "tool", "tool_call_id": id, "content": "ok"}
+	if native {
+		a["content"] = []wire{{"type": "tool_use", "name": "read", "id": id, "input": wire{"x": 1}}}
+		result = wire{"role": "user", "content": []wire{{"type": "tool_result", "tool_use_id": id, "content": "ok"}}}
+	} else {
+		a["tool_calls"] = []wire{{"type": "function", "id": id, "function": wire{"name": "read", "arguments": `{"x":1}`}}}
+	}
+	b["messages"] = append(b["messages"].([]wire), a, result)
+}
+func sendTool(t *testing.T, i *instance, b wire, native bool) string {
+	t.Helper()
+	path := "/v1/chat/completions"
+	if native {
+		path = "/v1/messages"
+	}
+	req, _ := http.NewRequest("POST", i.server.URL+path, strings.NewReader(string(mustJSON(b))))
+	req.Header.Set("Content-Type", "application/json")
+	if native {
+		req.Header.Set("anthropic-version", "2023-06-01")
+	}
+	if native && len(b["messages"].([]wire))%4 == 3 {
+		req.Header.Set("x-api-key", "inference-secret")
+	} else {
+		req.Header.Set("Authorization", "Bearer inference-secret")
+	}
+	resp, err := i.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(data), "call_") {
+		t.Fatalf("response %d %s %v", resp.StatusCode, data, err)
+	}
+	return resp.Header.Get("X-Request-ID")
+}
+func reuseStats(t *testing.T, i *instance) reuse.Stats {
+	t.Helper()
+	var data struct{ Reuse reuse.Stats }
+	if json.Unmarshal(i.call("status.get", wire{}, 0, "").Data, &data) != nil {
+		t.Fatal("missing status")
+	}
+	return data.Reuse
+}
+func TestToolLoopTraffic(t *testing.T) {
+	for _, protocol := range []string{"chat", "messages", "translated"} {
+		for _, enabled := range []bool{false, true} {
+			for _, privacy := range []bool{false, true} {
+				for _, stream := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/enabled=%t/privacy=%t/stream=%t", protocol, enabled, privacy, stream), func(t *testing.T) {
+						native := protocol != "chat"
+						i, c := toolFixture(t, protocol == "messages", enabled, privacy)
+						b := toolInput(native)
+						b["stream"] = stream
+						var id string
+						for n := 1; n <= 10; n++ {
+							id = sendTool(t, i, b, native)
+							appendTurn(b, native, fmt.Sprintf("call_%d", n))
+						}
+						var hits, classified int32
+						if enabled {
+							hits = 9
+						}
+						if privacy {
+							classified = 10
+						}
+						stats := reuseStats(t, i)
+						if c.selects.Load() != 10-hits || c.privacy.Load() != classified || c.generations.Load() != 10 || stats.Hits != uint64(hits) || stats.Saved != stats.Hits {
+							t.Fatalf("selection=%d classification=%d generations=%d stats=%+v", c.selects.Load(), c.privacy.Load(), c.generations.Load(), stats)
+						}
+						rec := readTurn(t, i, id)
+						if rec.Reuse == nil || len(rec.Attempts) != 1 || rec.Attempts[0].Reuse == nil || rec.EffectiveEffort != "high" || rec.DecisionUsage == nil || int32(rec.DecisionUsage.Invocations) != (10-hits)/10+classified/10 || enabled && (rec.Path != "tool_continuation_reuse" || !rec.Reuse.Saved) {
+							t.Fatalf("unexpected record %s", mustJSON(rec))
+						}
+					})
+				}
+			}
+		}
+	}
+}
+func readTurn(t *testing.T, i *instance, id string) routing.Record {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		var page struct{ Records []routing.Record }
+		if json.Unmarshal(i.call("records.list", wire{}, 0, "").Data, &page) != nil {
+			t.Fatal("missing records")
+		}
+		for _, r := range page.Records {
+			if r.RequestID == id {
+				return r
+			}
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+	t.Fatalf("record %s missing", id)
+	return routing.Record{}
+}
+func TestReuseCLI(t *testing.T) {
+	i, c := toolFixture(t, false, true, false)
+	b := toolInput(false)
+	sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	version := i.version()
+	before := reuseStats(t, i)
+	inspect := i.call("route.inspect", b, 0, "")
+	if !strings.Contains(string(inspect.Data), "remaining_ttl_ms") || reuseStats(t, i) != before || c.selects.Load() != 1 {
+		t.Fatalf("inspect %s %+v %+v", inspect.Data, inspect.Error, before)
+	}
+	b["stream"] = true
+	sendTool(t, i, b, false)
+	if code, _ := i.request("POST", "/admin/v1/call/reuse.clear", "inference-secret", `{"input":{}}`); code != 403 {
+		t.Fatal(code)
+	}
+	result := i.call("reuse.clear", wire{}, 0, "")
+	if !result.OK || !strings.Contains(string(result.Data), `"removed":2`) || i.version() != version {
+		t.Fatalf("%s %+v", result.Data, result.Error)
+	}
+	sendTool(t, i, b, false)
+	stats := reuseStats(t, i)
+	if stats.Hits != 1 || stats.Misses != 1 || c.selects.Load() != 2 {
+		t.Fatalf("%+v", stats)
+	}
+}
+
+func TestReuseFallbackBranches(t *testing.T) {
+	i := newInstance(t)
+	var selections, generations atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b wire
+		if e := json.NewDecoder(r.Body).Decode(&b); e != nil {
+			t.Error(e)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/systemone" {
+			effort := "high"
+			if selections.Add(1) > 1 {
+				effort = "low"
+			}
+			fmt.Fprintf(w, `{"answers":{"model":{"type":"choice","choice":"m0"},"effort":{"type":"choice","choice":%q}},"usage":{"input_tokens":1,"output_tokens":1}}`, effort)
+			return
+		}
+		n := generations.Add(1)
+		if n == 2 {
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"error":{"message":"busy"}}`)
+			return
+		}
+		if n == 3 || n == 4 {
+			if b["model"] != "b" || b["reasoning_effort"] != "low" {
+				t.Error("fallback child lost target or effort")
+			}
+		} else if b["model"] != "a" || b["reasoning_effort"] != "high" {
+			t.Error("sibling lost first target")
+		}
+		toolReply(w, false, false, fmt.Sprintf("call_%d", n))
+	}))
+	defer up.Close()
+	i.put("providers.put", wire{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+	i.put("decision.put", wire{"base_url": up.URL, "model": "jev", "secret_ref": "env:TEST_PROVIDER_KEY"})
+	for _, id := range []string{"a", "b", "c"} {
+		m := model(id, true)
+		m["upstream_name"] = id
+		m["capabilities"].(wire)["reasoning"] = []wire{{"reasoning_effort": "low"}, {"reasoning_effort": "high"}}
+		i.put("models.put", m)
+	}
+	b := toolInput(false)
+	sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	rec := readTurn(t, i, sendTool(t, i, b, false))
+	if len(rec.Attempts) != 2 || rec.Reuse == nil || rec.Reuse.Status != "hit" || rec.Path != "jev_choice" || rec.ModelID != "b" || rec.Attempts[1].Reuse.Reason != "fallback" || rec.Attempts[0].DecisionUsage.Invocations != 0 || rec.DecisionUsage.Invocations != 1 {
+		t.Fatal(string(mustJSON(rec)))
+	}
+	appendTurn(b, false, "call_3")
+	sendTool(t, i, b, false)
+	sibling := toolInput(false)
+	appendTurn(sibling, false, "call_1")
+	sibling["messages"].([]wire)[2]["content"] = "different result"
+	sibling["tools"] = []wire{{"type": "function", "function": wire{"name": "dynamic", "parameters": wire{"type": "object", "properties": wire{"x": wire{"type": "integer"}}}}}}
+	sendTool(t, i, sibling, false)
+	if selections.Load() != 2 || generations.Load() != 5 || reuseStats(t, i).Hits != 3 {
+		t.Fatal(reuseStats(t, i))
+	}
+}
+func TestReuseVersionAndCredential(t *testing.T) {
+	i, c := toolFixture(t, false, true, false)
+	b := toolInput(false)
+	sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	t.Setenv("TEST_PROVIDER_KEY", "rotated")
+	if r := readTurn(t, i, sendTool(t, i, b, false)); r.Reuse.Reason != "target_changed" {
+		t.Fatal(r.Reuse)
+	}
+	i.put("prompt.put", wire{"text": "Choose carefully."})
+	if r := readTurn(t, i, sendTool(t, i, b, false)); r.Reuse.Reason != "config_changed" {
+		t.Fatal(r.Reuse)
+	}
+	if c.selects.Load() != 3 || reuseStats(t, i).Invalidations != 2 {
+		t.Fatal(reuseStats(t, i))
+	}
+}
+
+// Act at the transport boundary, after generation but before publication.
+type terminalWriter struct {
+	*httptest.ResponseRecorder
+	finish func() error
+	done   bool
+}
+
+func (w *terminalWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("[DONE]")) || bytes.Contains(p, []byte("event: message_stop")) || w.Header().Get("Content-Type") == "application/json" {
+		w.done = true
+		if err := w.finish(); err != nil {
+			return 0, err
+		}
+	}
+	return w.ResponseRecorder.Write(p)
+}
+func TestTerminalPublication(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		for _, stream := range []bool{false, true} {
+			for _, action := range []string{"cancel", "clear", "write_error", "success"} {
+				t.Run(fmt.Sprintf("native=%v/stream=%v/%s", native, stream, action), func(t *testing.T) {
+					i, _ := toolFixture(t, native, true, false)
+					b := toolInput(native)
+					b["stream"] = stream
+					path := "/v1/chat/completions"
+					if native {
+						path = "/v1/messages"
+					}
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					req := httptest.NewRequestWithContext(ctx, "POST", path, bytes.NewReader(mustJSON(b)))
+					req.Header.Set("Authorization", "Bearer inference-secret")
+					req.Header.Set("Content-Type", "application/json")
+					if native {
+						req.Header.Set("anthropic-version", "2023-06-01")
+					}
+					w := &terminalWriter{ResponseRecorder: httptest.NewRecorder(), finish: func() error {
+						switch action {
+						case "clear":
+							if !i.call("reuse.clear", wire{}, 0, "").OK {
+								t.Error("clear failed")
+							}
+						case "cancel":
+							cancel()
+						case "write_error":
+							return io.ErrClosedPipe
+						}
+						return nil
+					}}
+					i.server.Config.Handler.ServeHTTP(w, req)
+					if !w.done || (reuseStats(t, i).Entries == 1) != (action == "success") {
+						t.Fatalf("terminal=%v stats=%+v output=%.160s", w.done, reuseStats(t, i), w.Body.String())
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestConflictingPublicationsThroughCLI(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprint("late=", late), func(t *testing.T) {
+			i := newInstance(t)
+			var generations atomic.Int32
+			first, release := make(chan struct{}), make(chan struct{})
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var b wire
+				if e := json.NewDecoder(r.Body).Decode(&b); e != nil {
+					t.Error(e)
+					return
+				}
+				if generations.Add(1) == 1 {
+					close(first)
+					if late {
+						select {
+						case <-release:
+						case <-time.After(10 * time.Second):
+							t.Error("release timeout")
+							return
+						case <-r.Context().Done():
+							return
+						}
+					}
+				}
+				toolReply(w, false, false, "call_same")
+			}))
+			defer up.Close()
+			i.put("providers.put", wire{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+			i.put("decision.put", wire{"base_url": i.upstream.URL, "model": "jev", "secret_ref": "env:TEST_PROVIDER_KEY"})
+			for _, id := range []string{"a", "b", "c"} {
+				i.put("models.put", model(id, true))
+			}
+			b := toolInput(false)
+			done := make(chan int, 1)
+			body := string(mustJSON(b))
+			go func() { code, _ := i.request("POST", "/v1/chat/completions", "inference-secret", body); done <- code }()
+			select {
+			case <-first:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no generation")
+			}
+			if !late && <-done != 200 {
+				t.Fatal("old request failed")
+			}
+			i.put("models.put", model("a", false))
+			sendTool(t, i, b, false)
+			close(release)
+			if late && <-done != 200 {
+				t.Fatal("delayed request failed")
+			}
+			appendTurn(b, false, "call_same")
+			inspect := i.call("route.inspect", b, 0, "")
+			if !strings.Contains(string(inspect.Data), `"reason":"ambiguous"`) {
+				t.Fatalf("%s", inspect.Data)
+			}
+			rec := readTurn(t, i, sendTool(t, i, b, false))
+			if rec.Reuse.Reason != "ambiguous" || rec.Reuse.Saved || rec.DecisionUsage.Invocations != 1 || i.calls.Load() != 4 || reuseStats(t, i).Misses != 1 {
+				t.Fatal(rec.Reuse, i.calls.Load())
+			}
+		})
+	}
+}
+
+func TestPrivacyReclassifiesToolResults(t *testing.T) {
+	i, c := toolFixture(t, false, true, true)
+	b := toolInput(false)
+	sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	b["messages"].([]wire)[2]["content"] = "private-result"
+	c.restricted.Store(true)
+	code, out := i.request("POST", "/v1/chat/completions", "inference-secret", string(mustJSON(b)))
+	if code != 422 || !strings.Contains(string(out), "no_candidates") || c.generations.Load() != 1 || c.privacy.Load() != 2 || reuseStats(t, i).Invalidations != 1 {
+		t.Fatalf("%d %s %+v", code, out, reuseStats(t, i))
+	}
+	c.restricted.Store(false)
+	b["messages"].([]wire)[2]["content"] = "public-result"
+	sendTool(t, i, b, false)
+	if c.privacy.Load() != 3 || c.selects.Load() != 1 || reuseStats(t, i).Hits != 1 {
+		t.Fatal(reuseStats(t, i))
+	}
+}
+
+func TestQueryGroupsThroughCLI(t *testing.T) {
+	i, _ := toolFixture(t, false, true, false)
+	b := toolInput(false)
+	first := sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	second := sendTool(t, i, b, false)
+	independent := sendTool(t, i, toolInput(false), false)
+	readTurn(t, i, independent)
+	var page struct {
+		Total   int
+		Records []routing.Record
+	}
+	load := func(input wire) {
+		r := i.call("records.list", input, 0, "")
+		if !r.OK || json.Unmarshal(r.Data, &page) != nil {
+			t.Fatalf("%s %+v", r.Data, r.Error)
+		}
+	}
+	load(wire{"group_by": "query"})
+	if page.Total != 2 || page.Records[0].QueryID != independent || page.Records[1].QueryID != first || page.Records[1].TurnCount != 2 {
+		t.Fatal(page)
+	}
+	load(wire{"query_id": first})
+	if page.Total != 2 || page.Records[0].RequestID != first || page.Records[1].RequestID != second {
+		t.Fatal(page)
+	}
+	if i.call("records.list", wire{"group_by": "query", "query_id": first}, 0, "").OK {
+		t.Fatal("conflicting modes accepted")
+	}
+}
