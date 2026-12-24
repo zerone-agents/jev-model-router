@@ -10,7 +10,7 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strings"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -20,10 +20,43 @@ func object(v any) obj  { m, _ := v.(obj); return m }
 func array(v any) []any { a, _ := v.([]any); return a }
 func str(v any) string  { s, _ := v.(string); return s }
 
-// Decode once with lossless numbers. Duplicate fields, replacement characters
-// (including malformed surrogate escapes), and excessive nesting fail closed.
+// encoding/json replaces unpaired surrogate escapes with U+FFFD. Check the
+// original escapes before decoding so a literal U+FFFD remains ordinary data.
+// The decoder still validates JSON syntax, including all other escapes.
+func validSurrogates(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(b) || b[i] != 'u' {
+			continue
+		}
+		if i+5 > len(b) {
+			return false
+		}
+		v, err := strconv.ParseUint(string(b[i+1:i+5]), 16, 16)
+		if err != nil {
+			return false
+		}
+		i += 4
+		if v < 0xd800 || v > 0xdfff {
+			continue
+		}
+		if v >= 0xdc00 || i+7 > len(b) || b[i+1] != '\\' || b[i+2] != 'u' {
+			return false
+		}
+		low, err := strconv.ParseUint(string(b[i+3:i+7]), 16, 16)
+		if err != nil || low < 0xdc00 || low > 0xdfff {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+
 func decode(b []byte) any {
-	if !utf8.Valid(b) {
+	if !utf8.Valid(b) || !validSurrogates(b) {
 		return nil
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -45,7 +78,7 @@ func decode(b []byte) any {
 			for d.More() {
 				k, e := d.Token()
 				key, ok := k.(string)
-				if !ok || e != nil || strings.ContainsRune(key, utf8.RuneError) {
+				if !ok || e != nil {
 					return nil, false
 				}
 				if _, dup := m[key]; dup {
@@ -71,7 +104,7 @@ func decode(b []byte) any {
 			end, e := d.Token()
 			return a, e == nil && end == json.Delim(']')
 		}
-		return v, !strings.ContainsRune(str(v), utf8.RuneError)
+		return v, true
 	}
 	v, ok := read(0)
 	if _, err := d.Token(); !ok || err != io.EOF {
@@ -151,6 +184,7 @@ func (s Scope) Begin(inspect bool) *Turn {
 type Turn struct {
 	queryID                           string
 	output                            response
+	skip                              string
 	origin                            *Decision
 	scope                             Scope
 	gen                               uint64
@@ -225,19 +259,19 @@ func (t *Turn) calls(ids []string) Digest {
 	}
 	return digest(t.scope.key, "ids", a)
 }
-func (t *Turn) publish(msg obj, d Decision) {
+func (t *Turn) publish(msg obj, d Decision) string {
 	if !t.eligible || t.inspect {
-		return
+		return ""
 	}
 	ids := callIDs(msg, t.native)
 	if len(ids) == 0 {
-		return
+		return "invalid_tool_calls"
 	}
 	if !t.native {
 		normalize(msg)
 	}
 	k := Key{Calls: t.calls(ids), Prefix: digest(t.scope.key, "message", t.history, msg)}
-	t.scope.Cache.Publish(t.gen, k, d)
+	return t.scope.Cache.Publish(t.gen, k, d)
 }
 func (t *Turn) Lookup(retry bool) (Lookup, *Report) {
 	if t == nil {

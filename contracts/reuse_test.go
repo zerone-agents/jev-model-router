@@ -15,6 +15,9 @@ func TestReuseDiscovery(t *testing.T) {
 				t.Fatal(c.ID)
 			}
 		case "route.inspect", "records.list":
+			if c.ID == "records.list" && strings.Count(string(c.OutputSchema), `"publication"`) != 2 {
+				t.Fatal("missing publication outcome on records or attempts")
+			}
 			if !strings.Contains(string(c.OutputSchema), "selection_call_saved") {
 				t.Fatal(c.ID)
 			}

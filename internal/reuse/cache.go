@@ -38,11 +38,12 @@ type Decision struct {
 	Model, Target, Effort string
 }
 type Report struct {
-	Status    string `json:"status"`
-	Reason    string `json:"reason,omitempty"`
-	Age       *int64 `json:"age_ms,omitempty"`
-	Remaining *int64 `json:"remaining_ttl_ms,omitempty"`
-	Saved     bool   `json:"selection_call_saved"`
+	Publication string `json:"publication,omitempty"`
+	Status      string `json:"status"`
+	Reason      string `json:"reason,omitempty"`
+	Age         *int64 `json:"age_ms,omitempty"`
+	Remaining   *int64 `json:"remaining_ttl_ms,omitempty"`
+	Saved       bool   `json:"selection_call_saved"`
 }
 type Stats struct {
 	Enabled       bool    `json:"enabled"`
@@ -145,14 +146,14 @@ func (c *Cache) remove(e *list.Element) {
 		delete(c.groups, k.Calls)
 	}
 }
-func (c *Cache) Publish(g uint64, k Key, d Decision) {
+func (c *Cache) Publish(g uint64, k Key, d Decision) string {
 	at := c.now()
 	until := at.Add(c.cfg.TTL)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	if !c.stats.Available || g != c.gen || !now.Before(until) {
-		return
+		return "stale"
 	}
 	c.rev++
 	if e := c.slots[k]; e != nil {
@@ -175,19 +176,19 @@ func (c *Cache) Publish(g uint64, k Key, d Decision) {
 					s.Model = ""
 				}
 				s.Effort = ""
-				return
+				return "ambiguous"
 			}
 			if d.Version > s.Version || d.Version == s.Version && !at.Before(s.until) {
 				s.Version = d.Version
 				s.published = at
 				s.until = until
 			}
-			return
+			return "published"
 		}
 		c.remove(e)
 	}
 	if len(d.QueryID) > 64 || len(d.Model)+len(d.Target)+len(d.Effort) > 384 {
-		return
+		return "entry_limit"
 	}
 	if len(c.slots) >= min(c.cfg.MaxEntries, maxSlots) {
 		for len(c.deadlines) > 0 && !now.Before(c.deadlines[0].evidence) {
@@ -206,6 +207,7 @@ func (c *Cache) Publish(g uint64, k Key, d Decision) {
 	c.slots[k] = c.lru.PushFront(s)
 	heap.Push(&c.deadlines, s)
 	c.groups[k.Calls]++
+	return "published"
 }
 func (c *Cache) Lookup(g uint64, k Key) Lookup {
 	c.mu.Lock()

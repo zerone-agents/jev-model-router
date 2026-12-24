@@ -12,6 +12,7 @@ import (
 type response struct {
 	msg                         obj
 	started, finished, terminal bool
+	noTools                     bool
 	calls                       []any
 	parts                       map[string]*strings.Builder
 	blocks                      []any
@@ -25,14 +26,35 @@ func (t *Turn) Observe(b []byte) {
 	t.remaining -= int64(len(b))
 	if t.remaining < 0 || t.output.terminal || !t.output.observe(bytes.TrimSpace(b), t.native) {
 		t.eligible = false
+		switch {
+		case t.remaining < 0:
+			t.skip = "output_limit"
+		case t.output.noTools:
+			t.skip = "no_tool_calls"
+		default:
+			t.skip = "unsupported_output"
+		}
 		t.output = response{}
 	}
 }
-func (t *Turn) Complete(d Decision) {
-	if t != nil && t.eligible && d.Target != "" && t.output.terminal && t.output.finished {
-		t.publish(t.output.msg, d)
-		t.eligible = false
+
+// Complete reports publication separately from the lookup on this request.
+func (t *Turn) Complete(d Decision) string {
+	switch {
+	case t == nil || t.inspect || t.report.Status == "disabled" || t.report.Reason == "explicit":
+		return ""
+	case t.skip != "":
+		return t.skip
+	case !t.eligible:
+		return "unsupported_input"
+	case d.Target == "":
+		return "missing_target"
+	case !t.output.terminal || !t.output.finished:
+		return "incomplete_output"
 	}
+	result := t.publish(t.output.msg, d)
+	t.eligible = false
+	return result
 }
 func (o *response) observe(b []byte, native bool) bool {
 	if bytes.HasPrefix(b, []byte("event: ")) {
@@ -60,12 +82,14 @@ func (o *response) observe(b []byte, native bool) bool {
 	m := object(decode(b))
 	if native {
 		if m["stop_reason"] != "tool_use" {
+			o.noTools = m["stop_reason"] != nil
 			return false
 		}
 		o.msg = obj{"role": m["role"], "content": m["content"]}
 	} else {
 		a := array(m["choices"])
 		if len(a) != 1 || object(a[0])["finish_reason"] != "tool_calls" {
+			o.noTools = len(a) == 1 && object(a[0])["finish_reason"] != nil
 			return false
 		}
 		o.msg = object(object(a[0])["message"])
@@ -105,12 +129,17 @@ func (o *response) chatEvent(m obj) bool {
 	if len(choices) == 0 {
 		return m["usage"] != nil
 	}
-	if len(choices) != 1 || o.finished {
+	if len(choices) != 1 {
 		return false
 	}
 	c := object(choices[0])
 	if index(c["index"]) != 0 {
 		return false
+	}
+	if o.finished {
+		// Some streams carry usage in a final empty choice before [DONE].
+		delta, ok := c["delta"].(obj)
+		return object(m["usage"]) != nil && c["finish_reason"] == nil && c["message"] == nil && ok && len(delta) == 0
 	}
 	if !o.started {
 		o.started = true
@@ -174,6 +203,7 @@ func (o *response) chatEvent(m obj) bool {
 		return true
 	}
 	if c["finish_reason"] != "tool_calls" {
+		o.noTools = true
 		return false
 	}
 	for _, k := range []string{"content", "reasoning_content", "refusal"} {
@@ -206,7 +236,9 @@ func (o *response) messageEvent(m obj) bool {
 		o.started = true
 		return true
 	case "message_delta":
-		if !o.started || o.open != nil || o.finished || object(m["delta"])["stop_reason"] != "tool_use" {
+		stop := object(m["delta"])["stop_reason"]
+		o.noTools = stop != nil && stop != "tool_use"
+		if !o.started || o.open != nil || o.finished || stop != "tool_use" {
 			return false
 		}
 		o.finished = true

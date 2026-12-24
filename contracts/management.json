@@ -3076,6 +3076,23 @@
                           "type": "integer",
                           "minimum": 0
                         },
+                        "publication": {
+                          "type": "string",
+                          "description": "Outcome of caching this successful Auto response for the next tool turn. Independent of the incoming lookup.",
+                          "enum": [
+                            "published",
+                            "ambiguous",
+                            "stale",
+                            "entry_limit",
+                            "unsupported_input",
+                            "unsupported_output",
+                            "no_tool_calls",
+                            "incomplete_output",
+                            "output_limit",
+                            "missing_target",
+                            "invalid_tool_calls"
+                          ]
+                        },
                         "selection_call_saved": {
                           "type": "boolean"
                         }
@@ -3197,6 +3214,23 @@
                   "remaining_ttl_ms": {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  "publication": {
+                    "type": "string",
+                    "description": "Outcome of caching this successful Auto response for the next tool turn. Independent of the incoming lookup.",
+                    "enum": [
+                      "published",
+                      "ambiguous",
+                      "stale",
+                      "entry_limit",
+                      "unsupported_input",
+                      "unsupported_output",
+                      "no_tool_calls",
+                      "incomplete_output",
+                      "output_limit",
+                      "missing_target",
+                      "invalid_tool_calls"
+                    ]
                   },
                   "selection_call_saved": {
                     "type": "boolean"
