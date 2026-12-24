@@ -33,6 +33,7 @@ func (c Config) Validate() error {
 type Digest [32]byte
 type Key struct{ Calls, Prefix Digest }
 type Decision struct {
+	QueryID               string
 	Version               int64
 	Model, Target, Effort string
 }
@@ -157,6 +158,11 @@ func (c *Cache) Publish(g uint64, k Key, d Decision) {
 	if e := c.slots[k]; e != nil {
 		s := e.Value.(*slot)
 		if now.Before(s.evidence) {
+			// Identical evidence can originate from independent queries.
+			// Never use the routing winner to guess record ownership.
+			if s.QueryID != d.QueryID {
+				s.QueryID = ""
+			}
 			s.rev = c.rev
 			if until.After(s.evidence) {
 				s.evidence = until
@@ -180,7 +186,7 @@ func (c *Cache) Publish(g uint64, k Key, d Decision) {
 		}
 		c.remove(e)
 	}
-	if len(d.Model)+len(d.Target)+len(d.Effort) > 384 {
+	if len(d.QueryID) > 64 || len(d.Model)+len(d.Target)+len(d.Effort) > 384 {
 		return
 	}
 	if len(c.slots) >= min(c.cfg.MaxEntries, maxSlots) {
@@ -192,6 +198,7 @@ func (c *Cache) Publish(g uint64, k Key, d Decision) {
 			c.stats.Evictions++
 		}
 	}
+	d.QueryID = strings.Clone(d.QueryID)
 	d.Model = strings.Clone(d.Model)
 	d.Target = strings.Clone(d.Target)
 	d.Effort = strings.Clone(d.Effort)

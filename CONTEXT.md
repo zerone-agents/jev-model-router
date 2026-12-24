@@ -59,3 +59,7 @@ _Avoid_: Treating the path or candidate probability as a natural-language decisi
 **Auto Fallback**: At most one additional selection and generation attempt before semantic output, excluding the failed model while preserving request input and configuration version. It is distinct from largest-context estimate fallback and SDK retries.
 
 **Request Budget Exhaustion**: Local termination of the entire inference lifecycle. It is publicly a timeout but neither increments nor resets generation-health observations.
+
+**Query**: One user task, represented in routing records by its initial request and uniquely linked Auto tool continuations.
+
+**Turn**: One inference request within a Query. Generation retries appear as attempts inside the same Turn.

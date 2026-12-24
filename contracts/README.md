@@ -520,3 +520,9 @@ Auto recognizes an exact assistant tool turn followed immediately by all its res
 `status.get.reuse` reports process-local configuration, availability, entries including ambiguity markers, and cumulative counters. Divide hits by hits plus misses plus invalidations only for a positive denominator. Disabled, non-applicable, inspection and fallback lookups are excluded. Saved selections count only avoided multi-model decisions. A sole candidate can reuse effort without saving model selection.
 
 Settings operation `reuse.clear` takes an empty object and returns `removed` and `generation`. It clears all local associations and rejects publication from older requests. It preserves counters and configuration. The catalog flags the side effect separately from versioned configuration writes. There is no SQL receipt or version precondition. Do not blindly retry an uncertain result as new associations could be lost.
+
+### Query grouping for routing records
+
+The default `records.list` response still pages individual Turns newest first. Use `{"group_by":"query"}` to page Queries by latest retained record. Each row is that Turn with a `query_id` and retained `turn_count`. Its timestamp, model and result describe the latest Turn. Pass `{"query_id":"..."}` separately to page the matching Turns in ascending record sequence. The two modes are mutually exclusive. Privacy filtering precedes grouping and totals. Use cursors only with the same filters and mode. Retention still applies per Turn.
+
+The Router derives the Query ID from the first request ID. Only a uniquely linked, live Auto tool continuation inherits it. Cold, expired, ambiguous and legacy records stand alone. No inference header or input field is required.

@@ -278,3 +278,7 @@ confirmation word list removes context. This is guidance for both model and
 effort selection, without another model call or new configuration. Generation
 continues to receive the complete original request. See the
 [budget configuration](configuration.md#jev-decision-input-budget) for byte limits.
+
+### Query and Turn records
+
+The Router uses the first request ID as a Query ID for record grouping. Unambiguous live tool evidence carries this ID independently of selector eligibility. Duplicate evidence from different Queries clears the association for grouping even when their decisions agree. A fallback stays inside its Turn. Missing evidence starts a standalone Query. Grouping never affects selection and adds no inference protocol fields. SQLite indexes the Query ID and uses the request ID for older records. The Dashboard pages grouped summaries and lazily loads individual Turns from the shared Settings contract.

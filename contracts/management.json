@@ -2843,10 +2843,29 @@
           "type": "integer",
           "minimum": 0,
           "description": "Zero-based offset; a nonzero offset cannot be combined with a nonempty cursor."
+        },
+        "group_by": {
+          "type": "string",
+          "enum": [
+            "query"
+          ],
+          "description": "Page queries by latest retained turn. Each representative is the latest record with turn_count. Total counts queries."
+        },
+        "query_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Return retained turns of one query in ascending record sequence. Omit group_by."
         }
       },
       "required": [],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "group_by",
+          "query_id"
+        ]
+      }
     },
     "output_schema": {
       "type": "object",
@@ -3188,6 +3207,15 @@
                   "selection_call_saved"
                 ],
                 "additionalProperties": false
+              },
+              "query_id": {
+                "type": "string",
+                "description": "Router-assigned root request ID. Standalone or legacy requests use their own ID."
+              },
+              "turn_count": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Retained turn count for grouped rows only."
               }
             },
             "required": [
@@ -3218,7 +3246,14 @@
     "risk": "L0",
     "availability": "implemented_when_registered",
     "examples": [
-      {}
+      {},
+      {
+        "group_by": "query",
+        "limit": 20
+      },
+      {
+        "query_id": "example-query"
+      }
     ],
     "write": false
   },

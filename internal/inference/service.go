@@ -42,7 +42,7 @@ type Request struct {
 }
 
 func (s *Service) Begin(ctx context.Context, id string) *Request {
-	return &Request{service: s, ctx: ctx, parent: ctx, record: routing.Record{DecisionUsage: &routing.DecisionUsage{Complete: true}, RequestID: id, CreatedAt: time.Now().UTC()}}
+	return &Request{service: s, ctx: ctx, parent: ctx, record: routing.Record{DecisionUsage: &routing.DecisionUsage{Complete: true}, QueryID: id, RequestID: id, CreatedAt: time.Now().UTC()}}
 }
 func (r *Request) Plan(req routing.Request, check func(routing.Target) error) (routing.Plan, error) {
 	return r.PlanWithSummary(req, check, routing.RequestSummary(req))

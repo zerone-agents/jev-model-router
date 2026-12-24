@@ -944,3 +944,107 @@ tr:has(details[open]) .request-summary-text {
 .effort-tags .read-only {
   margin: 0;
 }
+
+.query-toggle {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+.query-toggle::before,
+.turn-name::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.turn-name::before {
+  margin-right: 10px;
+}
+.query-toggle[aria-expanded="true"]::before,
+details[open] .turn-name::before {
+  transform: rotate(45deg);
+}
+.query-open,
+.turn-panel {
+  background: #faf9f5;
+}
+.query-open .query-toggle,
+.query-toggle:hover {
+  color: var(--accent);
+}
+.query-open .request-summary-text {
+  display: block;
+}
+.turn-panel {
+  padding: 0 16px 14px 24px;
+}
+.turn-labels,
+.query-turns summary {
+  display: grid;
+  grid-template-columns: 74px minmax(190px, 2fr) minmax(100px, 1fr) 96px minmax(
+      100px,
+      1fr
+    ) 120px 58px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.turn-labels {
+  color: var(--muted);
+  font-size: 11px;
+}
+.query-turns {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  overflow: hidden;
+}
+.query-turns details + details {
+  border-top: 1px solid var(--line);
+}
+.query-turns summary {
+  cursor: pointer;
+  list-style: none;
+}
+.query-turns summary:hover {
+  background: #f8f5f1;
+}
+.query-turns .badge {
+  justify-self: start;
+}
+.turn-name {
+  font-weight: 500;
+  color: var(--accent);
+}
+.query-turns pre {
+  max-width: min(900px, 75vw);
+  margin: 0 12px 12px;
+}
+@media (max-width: 760px) {
+  .turn-panel {
+    padding: 0 6px 10px;
+  }
+  .turn-labels {
+    display: none;
+  }
+  .query-turns {
+    width: calc(100vw - 78px);
+    position: sticky;
+    left: 6px;
+  }
+  .query-turns summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .turn-request {
+    grid-column: span 2;
+  }
+  .query-turns pre {
+    max-width: 100%;
+  }
+}

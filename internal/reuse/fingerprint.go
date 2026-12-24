@@ -149,6 +149,7 @@ func (s Scope) Begin(inspect bool) *Turn {
 }
 
 type Turn struct {
+	queryID                           string
 	output                            response
 	origin                            *Decision
 	scope                             Scope
@@ -250,6 +251,11 @@ func (t *Turn) Lookup(retry bool) (Lookup, *Report) {
 		return Lookup{}, &r
 	}
 	l := t.scope.Cache.Lookup(t.gen, t.key)
+	if l.Reason == "" {
+		t.queryID = l.QueryID
+	} else {
+		t.queryID = ""
+	}
 	if t.signed && l.rev != 0 {
 		if t.origin != nil && (t.origin.Model != l.Model || t.origin.Target != l.Target) {
 			t.origin = &Decision{}
@@ -260,6 +266,14 @@ func (t *Turn) Lookup(retry bool) (Lookup, *Report) {
 	}
 	r.Reason = l.Reason
 	return l, &r
+}
+
+// QueryID links records only when an exact live continuation has one origin.
+func (t *Turn) QueryID(requestID string) string {
+	if t != nil && t.queryID != "" {
+		return t.queryID
+	}
+	return requestID
 }
 func (t *Turn) Hit(l Lookup, saved bool) *Report {
 	if !t.scope.Cache.Commit(l, !t.inspect) {

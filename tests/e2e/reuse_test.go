@@ -479,3 +479,34 @@ func TestPrivacyReclassifiesToolResults(t *testing.T) {
 		t.Fatal(reuseStats(t, i))
 	}
 }
+
+func TestQueryGroupsThroughCLI(t *testing.T) {
+	i, _ := toolFixture(t, false, true, false)
+	b := toolInput(false)
+	first := sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	second := sendTool(t, i, b, false)
+	independent := sendTool(t, i, toolInput(false), false)
+	readTurn(t, i, independent)
+	var page struct {
+		Total   int
+		Records []routing.Record
+	}
+	load := func(input wire) {
+		r := i.call("records.list", input, 0, "")
+		if !r.OK || json.Unmarshal(r.Data, &page) != nil {
+			t.Fatalf("%s %+v", r.Data, r.Error)
+		}
+	}
+	load(wire{"group_by": "query"})
+	if page.Total != 2 || page.Records[0].QueryID != independent || page.Records[1].QueryID != first || page.Records[1].TurnCount != 2 {
+		t.Fatal(page)
+	}
+	load(wire{"query_id": first})
+	if page.Total != 2 || page.Records[0].RequestID != first || page.Records[1].RequestID != second {
+		t.Fatal(page)
+	}
+	if i.call("records.list", wire{"group_by": "query", "query_id": first}, 0, "").OK {
+		t.Fatal("conflicting modes accepted")
+	}
+}

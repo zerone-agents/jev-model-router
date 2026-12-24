@@ -153,19 +153,15 @@ func Handler(cfg Config) (http.Handler, func(), error) {
 	registerFailureCaptures(service, store)
 	service.Register("records.list", func(ctx context.Context, _ string, call management.Call) (management.Result, error) {
 		var in struct {
-			Cursor      string
-			Limit       int
-			Offset      int
-			PrivacyOnly bool `json:"privacy_only"`
+			Cursor string
+			Limit  int
+			Offset int
+			state.RecordFilter
 		}
 		if err := json.Unmarshal(call.Input, &in); err != nil {
 			return management.Result{}, routing.Fail("invalid_request", "invalid record pagination")
 		}
-		list := store.ListRecords
-		if in.PrivacyOnly {
-			list = store.ListPrivacyRecords
-		}
-		page, e := list(ctx, in.Cursor, in.Limit, in.Offset)
+		page, e := store.FilterRecords(ctx, in.Cursor, in.Limit, in.Offset, in.RecordFilter)
 		if e != nil {
 			return management.Result{}, e
 		}

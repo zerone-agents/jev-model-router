@@ -66,7 +66,7 @@ func (s *Store) Append(ctx context.Context, r routing.Record) error {
 	if e := limitWait(); e != nil {
 		return recordStorageError(e)
 	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO routing_records(request_id,created_ns,body) VALUES(?,?,?)`, r.RequestID, r.CreatedAt.UnixNano(), string(b))
+	_, e = tx.ExecContext(ctx, `INSERT INTO routing_records(request_id,created_ns,body,query_id) VALUES(?,?,?,NULLIF(?,''))`, r.RequestID, r.CreatedAt.UnixNano(), string(b), r.QueryID)
 	if e != nil {
 		return recordStorageError(e)
 	}
@@ -127,16 +127,28 @@ func (s *Store) ConfigureRecordLimit(ctx context.Context, max int) error {
 	return nil
 }
 func (s *Store) ListRecords(ctx context.Context, cursor string, limit int, offsets ...int) (RecordPage, error) {
-	return s.listRecords(ctx, cursor, limit, false, offsets...)
+	return s.listRecords(ctx, cursor, limit, RecordFilter{}, offsets...)
 }
 
 // ListPrivacyRecords filters before counting and pagination, including failed
 // classifications and restriction-only records.
 func (s *Store) ListPrivacyRecords(ctx context.Context, cursor string, limit int, offsets ...int) (RecordPage, error) {
-	return s.listRecords(ctx, cursor, limit, true, offsets...)
+	return s.listRecords(ctx, cursor, limit, RecordFilter{PrivacyOnly: true}, offsets...)
 }
 
-func (s *Store) listRecords(ctx context.Context, cursor string, limit int, privacyOnly bool, offsets ...int) (RecordPage, error) {
+type RecordFilter struct {
+	PrivacyOnly bool   `json:"privacy_only"`
+	GroupBy     string `json:"group_by"`
+	QueryID     string `json:"query_id"`
+}
+
+func (s *Store) FilterRecords(ctx context.Context, cursor string, limit, offset int, f RecordFilter) (RecordPage, error) {
+	if f.GroupBy != "" && (f.GroupBy != "query" || f.QueryID != "") {
+		return RecordPage{}, routing.Fail("invalid_request", "invalid query grouping")
+	}
+	return s.listRecords(ctx, cursor, limit, f, offset)
+}
+func (s *Store) listRecords(ctx context.Context, cursor string, limit int, f RecordFilter, offsets ...int) (RecordPage, error) {
 	out := RecordPage{Records: []routing.Record{}}
 	if limit == 0 {
 		limit = 50
@@ -169,17 +181,41 @@ func (s *Store) listRecords(ctx context.Context, cursor string, limit int, priva
 	defer tx.Rollback()
 	filter := ""
 	countQuery := `SELECT total FROM routing_record_count WHERE id=1`
-	if privacyOnly {
+	if f.PrivacyOnly {
 		filter = ` AND (COALESCE(json_extract(body,'$.privacy_outcome'),'') != ''
  OR json_extract(body,'$.privacy_duration_ms') IS NOT NULL
  OR COALESCE(json_extract(body,'$.privacy_restriction'),'') != ''
  OR COALESCE(json_extract(body,'$.privacy_failure'),'') != '')`
 		countQuery = `SELECT COUNT(*) FROM routing_records WHERE 1=1` + filter
 	}
-	if e = tx.QueryRowContext(ctx, countQuery).Scan(&out.Total); e != nil {
+	const key = "COALESCE(query_id,request_id)"
+	var args []any
+	if f.QueryID != "" {
+		filter += " AND " + key + "=?"
+		args = append(args, f.QueryID)
+		countQuery = "SELECT COUNT(*) FROM routing_records WHERE 1=1" + filter
+	}
+	// Select representative rows before loading bodies. The group index keeps
+	// aggregate scans independent of the size of JSON diagnostics.
+	pageSQL := "SELECT sequence,0 AS turns FROM routing_records WHERE 1=1" + filter + " AND sequence<? ORDER BY sequence DESC"
+	order := "DESC"
+	if f.GroupBy == "query" {
+		groups := " FROM routing_records WHERE 1=1" + filter + " GROUP BY " + key
+		countQuery = "SELECT COUNT(*) FROM (SELECT 1" + groups + ")"
+		pageSQL = "SELECT MAX(sequence) AS sequence,COUNT(*) AS turns" + groups + " HAVING MAX(sequence)<? ORDER BY MAX(sequence) DESC"
+	} else if f.QueryID != "" {
+		if cursor == "" {
+			before = 0
+		}
+		pageSQL = "SELECT sequence,0 AS turns FROM routing_records WHERE 1=1" + filter + " AND sequence>? ORDER BY sequence ASC"
+		order = "ASC"
+	}
+	if e = tx.QueryRowContext(ctx, countQuery, args...).Scan(&out.Total); e != nil {
 		return out, storageError()
 	}
-	rows, e := tx.QueryContext(ctx, `SELECT sequence,body,EXISTS (SELECT 1 FROM failure_captures WHERE request_id=routing_records.request_id AND created_ns>?) FROM routing_records WHERE sequence<?`+filter+` ORDER BY sequence DESC LIMIT ? OFFSET ?`, s.now().Add(-captureRetention).UnixNano(), before, limit+1, offset)
+	rows, e := tx.QueryContext(ctx, `WITH page AS (`+pageSQL+` LIMIT ? OFFSET ?)
+ SELECT r.sequence,r.body,EXISTS (SELECT 1 FROM failure_captures WHERE request_id=r.request_id AND created_ns>?),COALESCE(r.query_id,r.request_id),page.turns
+ FROM page JOIN routing_records r ON r.sequence=page.sequence ORDER BY r.sequence `+order, append(args, before, limit+1, offset, s.now().Add(-captureRetention).UnixNano())...)
 	if e != nil {
 		return out, storageError()
 	}
@@ -189,7 +225,9 @@ func (s *Store) listRecords(ctx context.Context, cursor string, limit int, priva
 		var seq int64
 		var b []byte
 		var captureAvailable bool
-		if rows.Scan(&seq, &b, &captureAvailable) != nil {
+		var queryID string
+		var turns int
+		if rows.Scan(&seq, &b, &captureAvailable, &queryID, &turns) != nil {
 			return out, storageError()
 		}
 		if len(out.Records) == limit {
@@ -200,6 +238,8 @@ func (s *Store) listRecords(ctx context.Context, cursor string, limit int, priva
 		if json.Unmarshal(b, &r) != nil {
 			return out, storageError()
 		}
+		r.QueryID = queryID
+		r.TurnCount = turns
 		r.FailureCaptureAvailable = captureAvailable
 		out.Records = append(out.Records, r)
 		last = seq

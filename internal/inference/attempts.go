@@ -91,6 +91,7 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 		r.currentReuse = plan.Reuse
 		if index == 1 {
 			r.record.Reuse = plan.Reuse
+			r.record.QueryID = r.Turn.QueryID(r.record.RequestID)
 		}
 		a := AttemptSummary{Reuse: plan.Reuse, DecisionUsage: plan.RecordedDecisionUsage(), Index: index, Stage: "routing", ModelID: plan.ModelID, Path: plan.Path, DecisionMillis: r.record.DecisionMillis - before, Outcome: "error"}
 		if index == 1 {
@@ -110,7 +111,7 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 		}
 		var winner reuse.Decision
 		if result.Err == nil && r.Turn != nil {
-			winner = reuse.Decision{Version: plan.ConfigVersion, Model: plan.ModelID, Target: string(plan.Target.HealthIdentity()), Effort: plan.EffectiveEffort}
+			winner = reuse.Decision{QueryID: r.record.QueryID, Version: plan.ConfigVersion, Model: plan.ModelID, Target: string(plan.Target.HealthIdentity()), Effort: plan.EffectiveEffort}
 		}
 		plan.Close()
 		result.Err = terminalError(r.ctx, result.Err)
