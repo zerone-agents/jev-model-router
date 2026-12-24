@@ -65,6 +65,9 @@ func TestProviderProxySnapshotRotation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
+			// Drain observations after the provider closes and before SQLite teardown.
+			healthService := health.New(store, health.DefaultPolicy(), nil)
+			defer healthService.Shutdown(context.Background())
 			put := func(version int64, proxy any, key string) {
 				t.Helper()
 				body, _ := json.Marshal(map[string]any{"id": "p", "base_url": up.URL + "/v1", "api_key": key, "proxy_url": proxy})
@@ -84,7 +87,6 @@ func TestProviderProxySnapshotRotation(t *testing.T) {
 				SetHealth(*health.Service)
 				Preparer([32]byte) func(context.Context, routing.Target) (routing.Target, error)
 			})
-			healthService := health.New(store, health.DefaultPolicy(), nil)
 			preparedGenerator.SetHealth(healthService)
 			healthKey, err := healthService.Key()
 			if err != nil {

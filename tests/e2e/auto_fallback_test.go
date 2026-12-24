@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAgentAutoFallback(t *testing.T) {
@@ -16,7 +17,9 @@ func TestAgentAutoFallback(t *testing.T) {
 		for _, messages := range []bool{false, true} {
 			for _, stream := range []bool{false, true} {
 				t.Run(fmt.Sprintf("native=%v/messages=%v/stream=%v", native, messages, stream), func(t *testing.T) {
-					i := newInstance(t)
+					// Exercise attempt accounting independently of the production
+					// write deadline covered by TestCLIRecordTimeoutRecovery.
+					i := newInstanceWithRecordTimeout(t, 2*time.Second)
 					var calls atomic.Int32
 					up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						var b struct {

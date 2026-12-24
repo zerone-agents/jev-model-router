@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zerone-agents/jev-model-router/internal/app"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
@@ -66,6 +67,8 @@ func TestRequestSummaryThroughCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The summary assertions require a committed record even on slow race runners.
+	cfg.RecordTimeout = 2 * time.Second
 	cfg.Database = filepath.Join(t.TempDir(), "router.db")
 	handler, cleanup, err := app.Handler(cfg)
 	if err != nil {

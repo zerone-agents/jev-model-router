@@ -29,12 +29,20 @@ type instance struct {
 
 func newInstance(t *testing.T) *instance {
 	t.Helper()
+	return newInstanceWithRecordTimeout(t, 0)
+}
+
+func newInstanceWithRecordTimeout(t *testing.T, timeout time.Duration) *instance {
+	t.Helper()
 	t.Setenv("JEV_ROUTER_SETTINGS_TOKEN", "settings-secret")
 	t.Setenv("JEV_ROUTER_INFERENCE_TOKEN", "inference-secret")
 	t.Setenv("TEST_PROVIDER_KEY", "upstream-secret")
 	cfg, e := app.LoadConfig("", func(string) (string, bool) { return "", false })
 	if e != nil {
 		t.Fatal(e)
+	}
+	if timeout > 0 {
+		cfg.RecordTimeout = timeout
 	}
 	cfg.Database = filepath.Join(t.TempDir(), "router.sqlite")
 	i := &instance{t: t, cfg: cfg}
