@@ -138,7 +138,16 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 		r.record.Attempts = append(r.record.Attempts, a)
 		r.diagnostics = append(r.diagnostics, d)
 		if result.Err == nil {
-			r.Turn.Complete(winner)
+			publication := r.Turn.Complete(winner)
+			if a.Reuse != nil {
+				a.Reuse.Publication = publication
+			}
+			if index > 1 && r.record.Reuse != nil {
+				// Preserve the original lookup and keep attempt one independent.
+				summary := *r.record.Reuse
+				summary.Publication = publication
+				r.record.Reuse = &summary
+			}
 			return nil
 		}
 		if !enabled || index == 2 || err != nil || result.Committed || !result.RetryableGenerationFailure || context.Cause(r.ctx) != nil || r.parent.Err() != nil {

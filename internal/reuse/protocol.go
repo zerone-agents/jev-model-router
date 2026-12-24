@@ -27,8 +27,20 @@ func signed(msg obj, native bool) bool {
 }
 
 func normalize(msg obj) {
-	if len(array(msg["tool_calls"])) > 0 && msg["content"] == nil {
+	calls := array(msg["tool_calls"])
+	if len(calls) == 0 {
+		return
+	}
+	if msg["content"] == nil || msg["content"] == "" {
 		delete(msg, "content")
+	}
+	// Only the private fingerprint tree is changed. Object hashing sorts keys
+	// and preserves number lexemes, array order and exact string values.
+	for _, call := range calls {
+		f := object(object(call)["function"])
+		if args := object(decode([]byte(str(f["arguments"])))); args != nil {
+			f["arguments"] = args
+		}
 	}
 }
 

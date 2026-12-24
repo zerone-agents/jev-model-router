@@ -309,6 +309,9 @@ func TestReuseFallbackBranches(t *testing.T) {
 	if len(rec.Attempts) != 2 || rec.Reuse == nil || rec.Reuse.Status != "hit" || rec.Path != "jev_choice" || rec.ModelID != "b" || rec.Attempts[1].Reuse.Reason != "fallback" || rec.Attempts[0].DecisionUsage.Invocations != 0 || rec.DecisionUsage.Invocations != 1 {
 		t.Fatal(string(mustJSON(rec)))
 	}
+	if rec.Reuse.Publication != "published" || rec.Attempts[0].Reuse.Publication != "" || rec.Attempts[1].Reuse.Publication != "published" {
+		t.Fatalf("unexpected fallback publication: %s", mustJSON(rec))
+	}
 	appendTurn(b, false, "call_3")
 	sendTool(t, i, b, false)
 	sibling := toolInput(false)
@@ -508,5 +511,26 @@ func TestQueryGroupsThroughCLI(t *testing.T) {
 	}
 	if i.call("records.list", wire{"group_by": "query", "query_id": first}, 0, "").OK {
 		t.Fatal("conflicting modes accepted")
+	}
+}
+
+func TestSDKPublicationThroughCLI(t *testing.T) {
+	i, c := toolFixture(t, false, true, false)
+	b := toolInput(false)
+	b["stream"] = true
+	first := sendTool(t, i, b, false)
+	appendTurn(b, false, "call_1")
+	b["messages"].([]wire)[2]["content"] = "prior output �"
+	second := sendTool(t, i, b, false)
+	appendTurn(b, false, "call_2")
+	third := sendTool(t, i, b, false)
+	for _, id := range []string{first, second, third} {
+		r := readTurn(t, i, id)
+		if r.QueryID != first || r.Reuse == nil || r.Reuse.Publication != "published" || len(r.Attempts) != 1 || r.Attempts[0].Reuse == nil || r.Attempts[0].Reuse.Publication != "published" {
+			t.Fatalf("missing publication for %s: %+v", id, r.Reuse)
+		}
+	}
+	if c.selects.Load() != 1 || reuseStats(t, i).Hits != 2 {
+		t.Fatal("lost continuation")
 	}
 }

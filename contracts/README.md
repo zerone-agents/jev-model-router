@@ -513,9 +513,16 @@ For Chat requests targeting the official BigModel HTTPS Anthropic endpoint (`htt
 
 ## Tool continuation reuse
 
-Auto recognizes an exact assistant tool turn followed immediately by all its results. Chat uses contiguous tool messages. Messages uses one user message containing only tool results. Result order may vary and results can indicate errors. Extra text, missing results or changed history requires ordinary selection. Tools can change between turns. No new inference fields or headers are required. Explicit calls bypass reuse. Privacy classification still runs on each enabled request.
+Auto recognizes an exact assistant tool turn followed immediately by all its results. Chat uses contiguous tool messages. Messages uses one user message containing only tool results. Result order may vary and results can indicate errors. Extra text, missing results or changed history requires ordinary selection. Tools can change between turns. For Chat assistant tool calls, absent, null and empty string content are equivalent. JSON argument objects ignore whitespace outside strings and key order. Number spelling, array order, text, reasoning and signatures remain bound to history. No new inference fields or headers are required. Explicit calls bypass reuse. Privacy classification still runs on each enabled request.
 
 `route.inspect` checks Chat input with the current Inference scope without changing cache entries, LRU order or counters. It can incur decision cost. A hit reports age and remaining TTL in milliseconds. Routing records and attempts expose optional `reuse` with a bounded status, reason when applicable and `selection_call_saved`. Path `tool_continuation_reuse` identifies a hit. A fallback keeps the initial reuse result at request level, reports its own path and records `not_applicable/fallback` on the retry. Actual usage includes classification and fresh selection.
+
+On successful Auto execution, `records.list` can return `reuse.publication` on the record and winning attempt. It describes the response available for the next turn, separately from the incoming lookup. On fallback the record retains its initial lookup. The failed attempt has no publication. Historical records, explicit requests and inspections may omit this field.
+
+- `published` indicates accepted evidence. A subsequent lookup still checks history, expiry and eligibility. `ambiguous` indicates conflicting evidence.
+- `no_tool_calls` indicates a non-tool finish. `invalid_tool_calls` indicates missing or invalid call data.
+- `unsupported_input`, `unsupported_output` and `incomplete_output` distinguish rejected history, unsupported response structure and missing completion evidence.
+- `output_limit`, `entry_limit`, `missing_target` and `stale` indicate exhausted reconstruction budget, oversized cache metadata, absent target identity and rejected cache writes after a clear, expiry or cache unavailability.
 
 `status.get.reuse` reports process-local configuration, availability, entries including ambiguity markers, and cumulative counters. Divide hits by hits plus misses plus invalidations only for a positive denominator. Disabled, non-applicable, inspection and fallback lookups are excluded. Saved selections count only avoided multi-model decisions. A sole candidate can reuse effort without saving model selection.
 
