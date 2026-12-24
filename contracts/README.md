@@ -510,3 +510,13 @@ remove the encrypted originals from normal retrieval.
 ## BigModel Chat thinking compatibility
 
 For Chat requests targeting the official BigModel HTTPS Anthropic endpoint (`https://open.bigmodel.cn/api/anthropic/v1`), set `chat_unsigned_thinking: true` in `providers.put` to retain visible thinking and omit the signature when translating responses with tools. A model can override this policy using the same field in `models.put`. Preserve the field on replacements. When both fields are omitted, the existing GLM-5.3 and GLM-5.3 Flash compatibility remains active. This setting only applies to Chat conversion. Native Messages continues to preserve signatures. Validate a tool call and its tool-result continuation before enabling this policy for a new upstream.
+
+## Tool continuation reuse
+
+Auto recognizes an exact assistant tool turn followed immediately by all its results. Chat uses contiguous tool messages. Messages uses one user message containing only tool results. Result order may vary and results can indicate errors. Extra text, missing results or changed history requires ordinary selection. Tools can change between turns. No new inference fields or headers are required. Explicit calls bypass reuse. Privacy classification still runs on each enabled request.
+
+`route.inspect` checks Chat input with the current Inference scope without changing cache entries, LRU order or counters. It can incur decision cost. A hit reports age and remaining TTL in milliseconds. Routing records and attempts expose optional `reuse` with a bounded status, reason when applicable and `selection_call_saved`. Path `tool_continuation_reuse` identifies a hit. A fallback keeps the initial reuse result at request level, reports its own path and records `not_applicable/fallback` on the retry. Actual usage includes classification and fresh selection.
+
+`status.get.reuse` reports process-local configuration, availability, entries including ambiguity markers, and cumulative counters. Divide hits by hits plus misses plus invalidations only for a positive denominator. Disabled, non-applicable, inspection and fallback lookups are excluded. Saved selections count only avoided multi-model decisions. A sole candidate can reuse effort without saving model selection.
+
+Settings operation `reuse.clear` takes an empty object and returns `removed` and `generation`. It clears all local associations and rejects publication from older requests. It preserves counters and configuration. The catalog flags the side effect separately from versioned configuration writes. There is no SQL receipt or version precondition. Do not blindly retry an uncertain result as new associations could be lost.

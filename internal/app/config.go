@@ -8,6 +8,7 @@ import (
 	"github.com/zerone-agents/jev-model-router/internal/health"
 	"github.com/zerone-agents/jev-model-router/internal/inference"
 	"github.com/zerone-agents/jev-model-router/internal/playground"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 	httptransport "github.com/zerone-agents/jev-model-router/internal/transport/http"
 	"net"
 	"os"
@@ -17,6 +18,7 @@ import (
 )
 
 type Config struct {
+	Reuse                                                          reuse.Config
 	Fallback                                                       inference.FallbackConfig
 	Health                                                         health.Config
 	Playground                                                     playground.Limits
@@ -31,7 +33,7 @@ type Config struct {
 }
 
 func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error) {
-	c := Config{Fallback: inference.DefaultFallbackConfig(), Health: health.DefaultConfig(), Playground: playground.DefaultLimits(), DecisionMaxBytes: decision.DefaultMaxBytes, Listen: "127.0.0.1:8080", Database: ".data/router.sqlite", SettingsRef: "env:JEV_ROUTER_SETTINGS_TOKEN", InferenceRef: "env:JEV_ROUTER_INFERENCE_TOKEN", DecisionTimeout: 10 * time.Second, FirstEventTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, RecordTimeout: 100 * time.Millisecond, RecordMaintenanceTimeout: defaultRecordMaintenanceTimeout, MaxBodyBytes: 16 << 20, StreamBuffer: 8, RetentionDays: 7, RecordMaxCount: 100000}
+	c := Config{Reuse: reuse.DefaultConfig(), Fallback: inference.DefaultFallbackConfig(), Health: health.DefaultConfig(), Playground: playground.DefaultLimits(), DecisionMaxBytes: decision.DefaultMaxBytes, Listen: "127.0.0.1:8080", Database: ".data/router.sqlite", SettingsRef: "env:JEV_ROUTER_SETTINGS_TOKEN", InferenceRef: "env:JEV_ROUTER_INFERENCE_TOKEN", DecisionTimeout: 10 * time.Second, FirstEventTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, RecordTimeout: 100 * time.Millisecond, RecordMaintenanceTimeout: defaultRecordMaintenanceTimeout, MaxBodyBytes: 16 << 20, StreamBuffer: 8, RetentionDays: 7, RecordMaxCount: 100000}
 	values := map[string]json.RawMessage{}
 	if path != "" {
 		b, e := os.ReadFile(path)
@@ -56,6 +58,9 @@ func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error)
 		numbers["playground_"+k] = true
 	}
 	numbers["playground_enabled"] = true
+	durations["reuse_ttl"] = &c.Reuse.TTL
+	numbers["reuse_enabled"] = true
+	numbers["reuse_max_entries"] = true
 	durations["playground_timeout"] = &c.Playground.Timeout
 	for k := range values {
 		if stringsMap[k] == nil && durations[k] == nil && !numbers[k] {
@@ -98,7 +103,7 @@ func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error)
 		if ok {
 			*p, e = time.ParseDuration(v)
 			if e != nil || *p <= 0 {
-				return c, errors.New("invalid positive duration")
+				return c, errors.New("invalid positive duration for " + k)
 			}
 		}
 	}
@@ -108,6 +113,21 @@ func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error)
 			return c, e
 		}
 		if !ok {
+			continue
+		}
+		if k == "reuse_enabled" {
+			if v != "true" && v != "false" {
+				return c, errors.New("invalid reuse_enabled boolean")
+			}
+			c.Reuse.Enabled = v == "true"
+			continue
+		}
+		if k == "reuse_max_entries" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return c, errors.New("invalid reuse_max_entries")
+			}
+			c.Reuse.MaxEntries = n
 			continue
 		}
 		if k == "auto_fallback_enabled" {

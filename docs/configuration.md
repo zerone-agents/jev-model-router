@@ -362,3 +362,15 @@ rotation is not supported. Treat the database and backups as private files.
 | auto_fallback_timeout | JEV_ROUTER_AUTO_FALLBACK_TIMEOUT | 180s | 1s–30m |
 
 Disabling fallback or setting retries to zero preserves single-attempt behavior. The total budget applies to enabled Auto fallback across both decisions and generations, including streaming. Earlier caller or Playground limits win. Stage limits still apply independently. Budget exhaustion is returned as timeout but does not penalize target health. Explicit requests retain their existing limits. One accepted Playground request consumes one quota unit and may make two paid generation calls.
+
+## Tool continuation reuse
+
+| Startup JSON | Environment | Default |
+| --- | --- | --- |
+| `reuse_enabled` | `JEV_ROUTER_REUSE_ENABLED` | `true` |
+| `reuse_ttl` | `JEV_ROUTER_REUSE_TTL` | `30m` |
+| `reuse_max_entries` | `JEV_ROUTER_REUSE_MAX_ENTRIES` | `10000` |
+
+Environment values override startup JSON. Use a positive Go duration and a positive entry count even when disabled. The instance also enforces a 16 MiB cache budget with conservative per-entry accounting. Expired evidence is discarded before LRU eviction. Reads never extend expiry. Restart starts cold and resets counters.
+
+Identical tool histories replayed with a shared Inference credential are indistinguishable across end users. Separate trust domains or disable reuse where this matters. Replicas maintain independent state. Use Settings to check `status.get` and run `reuse.clear` on each relevant instance. A restart or clear can lose signed-origin evidence. Use stable explicit models when signatures require durable affinity.

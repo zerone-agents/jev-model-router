@@ -5,6 +5,7 @@ package inference
 import (
 	"context"
 	"errors"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 	"time"
 
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
@@ -23,6 +24,9 @@ type Service struct {
 	DecisionTimeout time.Duration
 }
 type Request struct {
+	Turn            *reuse.Turn
+	CheckEffort     func(routing.Target, string) error
+	currentReuse    *reuse.Report
 	healthWrite     *health.AttemptWrite
 	OnRetry         func() error
 	snapshot        *routing.Snapshot

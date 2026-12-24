@@ -86,3 +86,28 @@ test("real routing records show summaries, selection timing and numbered pages",
     fullPage: true,
   });
 });
+
+test("reuse badge translates and keeps raw diagnostics", async ({ page }) => {
+  await page.route("**/call/records.list", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.records = [{
+      request_id: "tool-follow-up",
+      path: "tool_continuation_reuse",
+      reuse: { status: "hit", selection_call_saved: true },
+      outcome: "success",
+    }];
+    json.data.total = 1;
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/dashboard/");
+  await page.getByLabel("Settings credential").fill("ui-test-settings");
+  await page.getByRole("button", { name: "Connect to instance", exact: true }).click();
+  await page.getByRole("button", { name: "Routing records", exact: true }).click();
+  await expect(page.getByText("Reuse", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Switch language" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByText("复用", { exact: true })).toBeVisible();
+  await page.getByText("tool-follow-up", { exact: true }).click();
+  await expect(page.getByText(/selection_call_saved/)).toBeVisible();
+});

@@ -10,6 +10,7 @@ import (
 	"github.com/zerone-agents/jev-model-router/internal/management"
 	"github.com/zerone-agents/jev-model-router/internal/playground"
 	"github.com/zerone-agents/jev-model-router/internal/provider"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"github.com/zerone-agents/jev-model-router/internal/session"
 	"github.com/zerone-agents/jev-model-router/internal/state"
@@ -137,11 +138,15 @@ func Handler(cfg Config) (http.Handler, func(), error) {
 	service.Health = gate
 	budget := decision.DefaultBudget()
 	budget.MaxBytes = cfg.DecisionMaxBytes
-	planner := &routing.Planner{Health: gate, Decider: decision.New(nil, resolve, budget), PrivacyClassifier: decision.NewPrivacyClassifier(nil, resolve, budget), PrepareCheck: provider.PrepareCheck}
+	planner := &routing.Planner{Reuse: reuse.New(cfg.Reuse).Scope(creds.inference, cfg.MaxBodyBytes), Health: gate, Decider: decision.New(nil, resolve, budget), PrivacyClassifier: decision.NewPrivacyClassifier(nil, resolve, budget), PrepareCheck: provider.PrepareCheck}
 	checks := management.Checks{Test: func(ctx context.Context, id string) (management.TestResult, error) {
 		return runtime.test(ctx, id, false)
 	}, Store: store, Planner: planner, Generator: gen, DecisionTimeout: cfg.DecisionTimeout, FirstEventTimeout: cfg.FirstEventTimeout}
 	checks.Register(service)
+	service.Reuse = planner.Reuse.Cache
+	service.Register("reuse.clear", func(_ context.Context, _ string, _ management.Call) (management.Result, error) {
+		return management.Success(service.Reuse.Clear(), time.Now()), nil
+	})
 	service.RecordsDegraded = recorder.Degraded
 	service.RecordStorageStatus = recorder.StorageStatus
 	service.FailureCaptureDegraded = store.FailureCaptureDegraded

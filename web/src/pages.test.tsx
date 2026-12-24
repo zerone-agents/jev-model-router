@@ -435,6 +435,7 @@ it("shows recorded effort without inferring legacy values", async () => {
         records: [
           {
             request_id: "new-effort",
+            path: "tool_continuation_reuse",
             model_id: "model-a",
             effective_effort: "low",
             outcome: "success",
@@ -453,6 +454,7 @@ it("shows recorded effort without inferring legacy values", async () => {
   ).toBeInTheDocument();
   const current = screen.getByText("new-effort").closest("tr")!;
   const legacy = screen.getByText("old-effort").closest("tr")!;
+  expect(current).toHaveTextContent("Reuse");
   expect(current.children[3]).toHaveTextContent("low");
   expect(legacy.children[3]).toHaveTextContent("—");
 });

@@ -34,6 +34,7 @@ The initial roles are `inference` and `settings`. Inference credentials can use 
 cmd/jev-router/           Executable entry point and command assembly
 internal/
   app/                   Dependency assembly and service lifecycle
+  reuse/                 In-memory tool continuation evidence and response assembly
   routing/               Candidate filtering, auto/explicit selection, execution
   management/            Shared model/provider/prompt management and inspection
   decision/              Typed Jev/Laya decisions and protocol adapters
@@ -62,7 +63,7 @@ The product uses one Go module. A repository-local Bifrost dependency snapshot h
 
 `auto` sends eligible candidates and the editable prompt to the decision backend. Explicit model requests skip task-based selection while retaining the same constraints, and failures never switch explicit models automatically. Opt-in privacy routing requires an administrator-declared local decision service and classifies the complete current request before model selection. Sensitive or uncertain requests use only declared local generation targets, including Auto fallback; explicit cloud selection is rejected. Privacy defaults off, classification is probabilistic, and persistent local-only locks remain future work.
 
-Each initial `auto` request selects independently, without caching or model stickiness. No candidates produces an error; one candidate skips model selection but may still need an automatic effort decision; multiple candidates use native Jev `choice`, strictly validated and mapped to model IDs by the adapter. The implementation neither requires nor generates natural-language reasons. It distinguishes explicit selection, a sole candidate, Jev selection and an estimated-capacity fallback. Probabilities are not converted into explanations. Editable prompts govern preferences; the adapter owns native protocol construction and candidate boundaries.
+Auto makes a fresh selection unless a direct tool continuation passes all reuse checks. No candidates produces an error; one candidate skips model selection but may still need an automatic effort decision; multiple candidates use native Jev `choice`, strictly validated and mapped to model IDs by the adapter. The implementation neither requires nor generates natural-language reasons. It distinguishes explicit selection, a sole candidate, Jev selection, tool continuation reuse and an estimated-capacity fallback. Probabilities are not converted into explanations. Editable prompts govern preferences; the adapter owns native protocol construction and candidate boundaries.
 
 Model-selection input retains all eligible candidates and structured request requirements. Candidate descriptions have save-time length limits. The latest user request, its current-turn continuation and the immediately preceding question-and-answer group share priority over older history; bounded system excerpts provide applicable requirements. See [decision context](#decision-context) for allocation and omission rules. Selection receives no tool definitions. Tool history retains only call IDs, tool names, and result associations. Arguments, outputs, and incidental execution text are excluded. Generation requests retain the complete original content. Selection fails when fixed metadata and the minimum current request exceed the decision budget. Requests that need no model or effort decision bypass selection budgeting and still apply generation capacity rules. The separate privacy decision evaluates the full supported input and treats unsupported or oversized input as uncertain.
 
@@ -184,6 +185,16 @@ access and isolate immediately using the existing permanent-failure policy.
 Generic 403 and `permission_error` responses remain neutral, as do content/request
 errors and client cancellation. Failed manual checks expose the same safe
 diagnostics to the CLI and dashboard without changing management success semantics.
+
+### Tool continuation reuse
+
+A successful Auto response ending in client tool calls can seed an association after the final JSON write or normal SSE termination. The transport observes complete client-facing frames, including fragmented arguments and opaque signatures. A write error, cancellation, ambiguous output or reconstruction limit prevents publication. This runs independently of best-effort recording.
+
+The process uses a fresh HMAC key and the authenticated Inference credential fingerprint. Separate Chat and Messages namespaces bind the system input and every ordered message through the emitted assistant turn. A sorted ID digest identifies the complete result set. Object order and JSON escaping are immaterial. Chat arguments remain exact strings. Only absent and null tool-only Chat assistant content are interchangeable. The current result contents enter the next fingerprint. Tool declarations can change. No history, tool IDs or arguments enter the cache. The text-only Playground stays outside public inference associations.
+
+A direct, complete result suffix can reuse the model and actual effort only after the current privacy assessment, capability, adapter, health and capacity checks. A configuration change or a different prepared target identity, including credential rotation, forces normal planning. Explicit requests bypass lookup and publication. Auto fallback uses fresh selection, preserves signed-origin constraints and publishes only the winning response. A known signed origin restricts eligible destinations even on invalidation. Conflicting signed origins prevent selection. Cold instances retain ordinary adapter rules. Use stable explicit selection for durable signature affinity.
+
+Evidence keys exclude configuration and decisions. Identical publications retain the highest configuration version and its original reuse deadline. Same-version publication can start a new period after expiry. All publications extend conflict evidence through their own deadlines. Conflicting model, target or effort creates an ambiguity marker until the last evidence expires, including later repeats. Hits update LRU only. Generation and slot revision checks reject stale hits and pre-clear publications. Expiry, eviction, restart and clear forget evidence. See [configuration](configuration.md#tool-continuation-reuse) and the [Agent contract](../contracts/README.md#tool-continuation-reuse).
 
 ### Automatic effort selection
 

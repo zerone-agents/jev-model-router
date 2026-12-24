@@ -1,9 +1,13 @@
 package routing
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
+)
 
 // AttemptSummary is safe to persist; detailed upstream bodies are response-only.
 type AttemptSummary struct {
+	Reuse           *reuse.Report  `json:"reuse,omitempty"`
 	EffectiveEffort string         `json:"effective_effort,omitempty"`
 	DecisionUsage   *DecisionUsage `json:"decision_usage,omitempty"`
 	Index           int            `json:"index"`

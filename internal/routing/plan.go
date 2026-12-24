@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"github.com/zerone-agents/jev-model-router/internal/health"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 )
 
 type Planner struct {
+	Reuse             reuse.Scope
 	PrivacyClassifier PrivacyClassifier
 	Health            *HealthGate
 	Decider           Decider
@@ -15,6 +17,7 @@ type Planner struct {
 	Estimate          func(Model, Request) (int64, bool, error)
 }
 type Plan struct {
+	Reuse                     *reuse.Report     `json:"reuse,omitempty"`
 	CapacityChecks            []CapacityCheck   `json:"capacity_checks,omitempty"`
 	PrivacyOutcome            PrivacyOutcome    `json:"privacy_outcome,omitempty"`
 	PrivacyDecisionUsage      *DecisionUsage    `json:"privacy_decision_usage,omitempty"`
@@ -76,6 +79,8 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	if !prepared && p.PrepareCheck != nil {
 		check = p.PrepareCheck(r)
 	}
+	match := beginReuse(options, s.Version)
+	defer func() { result.Reuse = match.report; options.Turn.Count(result.Reuse) }()
 	// Freeze all slices before any external decision call.
 	s.Models = append([]Model{}, s.Models...)
 	for i, m := range s.Models {
@@ -132,6 +137,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	var exclusions []CandidateExclusion
 	truncated := false
 	exclude := func(id, reason, field string) {
+		match.exclude(id, reason)
 		if len(exclusions) >= 200 {
 			truncated = true
 			return
@@ -233,6 +239,10 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 				}
 			}
 		}
+		if !match.compatible(target) {
+			exclude(m.ID, "adapter_incompatible", "")
+			continue
+		}
 		// Explicit selection delegates context capacity entirely to the provider.
 		if r.Model != "auto" {
 			result.Target = target
@@ -329,7 +339,15 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	}
 	needsEffortDecision := selectEffort && (len(targets) > 1 || len(AutomaticEffortLevels(selected.Model, selected.Provider.EffectiveProtocol())) > 1)
 	requestedEffort := ""
-	if r.Model == "auto" && (len(targets) > 1 || needsEffortDecision) {
+	invoke := r.Model == "auto" && (len(targets) > 1 || needsEffortDecision)
+	cached, hit := match.selectTarget(p, targets, r, options, invoke && len(targets) > 1)
+	if hit {
+		selected = cached
+		result.Path = "tool_continuation_reuse"
+		result.EffectiveEffort = match.entry.Effort
+	} else if match.conflictingOrigin() {
+		return result, Fail("no_candidates", "incompatible signed tool history")
+	} else if invoke {
 		if p.Decider == nil || s.Decision.Model == "" {
 			return result, Fail("config_missing", "decision configuration required")
 		}
@@ -367,7 +385,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		result.DecisionFailed = false
 	}
 	levels := AutomaticEffortLevels(selected.Model, selected.Provider.EffectiveProtocol())
-	if selectEffort && len(levels) > 0 {
+	if !hit && selectEffort && len(levels) > 0 {
 		if !needsEffortDecision {
 			requestedEffort = levels[0]
 		}

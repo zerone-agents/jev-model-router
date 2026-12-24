@@ -1,6 +1,9 @@
 package routing
 
-import "context"
+import (
+	"context"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
+)
 
 type RetryContext struct {
 	ModelID        string `json:"model_id"`
@@ -9,6 +12,8 @@ type RetryContext struct {
 	UpstreamCode   string `json:"upstream_code,omitempty"`
 }
 type PlanOptions struct {
+	Turn             *reuse.Turn
+	CheckEffort      func(Target, string) error
 	PrivacyChecked   bool
 	LocalOnly        bool
 	ExcludedModelIDs []string

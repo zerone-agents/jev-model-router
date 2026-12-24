@@ -107,3 +107,23 @@ func TestRecordRetentionConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestReuseConfig(t *testing.T) {
+	c, e := LoadConfig("", env(nil))
+	if e != nil || !c.Reuse.Enabled || c.Reuse.TTL != 30*time.Minute || c.Reuse.MaxEntries != 10000 {
+		t.Fatal(c.Reuse, e)
+	}
+	p := filepath.Join(t.TempDir(), "router.json")
+	if e = os.WriteFile(p, []byte(`{"reuse_enabled":false,"reuse_max_entries":5,"reuse_ttl":"3s"}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c, e = LoadConfig(p, env(map[string]string{"JEV_ROUTER_REUSE_TTL": "4s"}))
+	if e != nil || c.Reuse.Enabled || c.Reuse.TTL != 4*time.Second || c.Reuse.MaxEntries != 5 {
+		t.Fatal(c.Reuse, e)
+	}
+	for k, v := range map[string]string{"TTL": "0s", "ENABLED": "no", "MAX_ENTRIES": "0"} {
+		if _, e = LoadConfig("", env(map[string]string{"JEV_ROUTER_REUSE_" + k: v})); e == nil {
+			t.Fatal(k)
+		}
+	}
+}

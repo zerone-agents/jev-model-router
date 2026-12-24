@@ -54,6 +54,8 @@ _Avoid_: Treating the path or candidate probability as a natural-language decisi
 
 **Recovery Probe**: A bounded background task sending a fixed small request to an enabled, isolated target. A complete successful call restores eligibility; elapsed time alone does not. Manual models.test can test disabled targets without enabling them.
 
+**Tool Continuation Reuse**: Auto can keep the generation target and effective effort for an exact replay followed by all corresponding tool results. Each turn still runs current privacy and eligibility checks. A new user task requires fresh selection.
+
 **Auto Fallback**: At most one additional selection and generation attempt before semantic output, excluding the failed model while preserving request input and configuration version. It is distinct from largest-context estimate fallback and SDK retries.
 
 **Request Budget Exhaustion**: Local termination of the entire inference lifecycle. It is publicly a timeout but neither increments nor resets generation-health observations.

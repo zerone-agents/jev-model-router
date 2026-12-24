@@ -530,7 +530,11 @@ export function Records(props: PageProps) {
                         )}
                       </td>
                       <td>
-                        <span className="badge">{String(r.path || "—")}</span>
+                        <span className="badge">
+                          {r.path === "tool_continuation_reuse"
+                            ? text(lang, "Reuse", "复用")
+                            : String(r.path || "—")}
+                        </span>
                       </td>
                       <td>
                         {typeof r.decision_ms === "number"

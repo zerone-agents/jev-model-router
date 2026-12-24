@@ -10,6 +10,7 @@ import (
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	w, r, finishCapture := beginFailureCapture(w, r, s.store, s.limits.MaxBodyBytes)
 	execution := s.inference.Begin(r.Context(), w.Header().Get("X-Request-ID"))
+	execution.Turn = s.planner.Reuse.Begin(false)
 	var finalErr error
 	defer func() { execution.Finish(finalErr); finishCapture(finalErr) }()
 	fail := func(e error) { finalErr = e; writeError(w, e) }
@@ -20,6 +21,10 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := w.Header().Get("X-Request-ID")
+	req.BindChatTurn(execution.Turn)
+	if execution.Turn != nil {
+		w = observedResponse{w, execution.Turn}
+	}
 	started := false
 	finalErr = executeChat(r.Context(), execution, s.executor, req, s.limits.FirstEventTimeout, s.limits.StreamBuffer, chatOutput{
 		complete: func(result routing.Completion, plan routing.Plan) error {

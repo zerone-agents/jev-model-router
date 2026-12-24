@@ -27,6 +27,8 @@ type TestResult struct {
 }
 
 func (c *Checks) Inspect(ctx context.Context, r routing.Request) (routing.Plan, error) {
+	turn := c.Planner.Reuse.Begin(true)
+	r.BindChatTurn(turn)
 	s, e := c.Store.Snapshot(ctx)
 	if e != nil {
 		return routing.Plan{}, e
@@ -35,7 +37,7 @@ func (c *Checks) Inspect(ctx context.Context, r routing.Request) (routing.Plan, 
 	if d <= 0 {
 		d = 10 * time.Second
 	}
-	options := routing.PlanOptions{}
+	options := routing.PlanOptions{Turn: turn}
 	var assessment routing.PrivacyAssessment
 	if s.Privacy.Enabled {
 		classificationCtx, cancel := context.WithTimeout(ctx, d)

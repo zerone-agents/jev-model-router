@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"encoding/json"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 )
 
 type Record struct {
+	Reuse                        *reuse.Report        `json:"reuse,omitempty"`
 	CandidateExclusions          []CandidateExclusion `json:"candidate_exclusions,omitempty"`
 	CandidateExclusionsTruncated bool                 `json:"candidate_exclusions_truncated,omitempty"`
 	FailureCaptureAvailable      bool                 `json:"failure_capture_available,omitempty"`

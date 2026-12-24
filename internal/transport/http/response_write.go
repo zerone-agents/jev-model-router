@@ -2,6 +2,8 @@ package httptransport
 
 import (
 	"context"
+	"github.com/zerone-agents/jev-model-router/internal/reuse"
+	"io"
 	"net/http"
 	"time"
 )
@@ -33,4 +35,23 @@ func writeWithinRequest(ctx context.Context, w http.ResponseWriter, idle time.Du
 		}
 	}()
 	return write()
+}
+
+// Preserve ResponseController deadlines and flushes. Only observe whole,
+// successfully written frames. Execute commits after the terminal flush.
+type observedResponse struct {
+	http.ResponseWriter
+	turn *reuse.Turn
+}
+
+func (w observedResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w observedResponse) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	if n != len(b) && err == nil {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		w.turn.Observe(b)
+	}
+	return n, err
 }
