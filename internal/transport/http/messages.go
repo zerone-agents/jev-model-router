@@ -128,7 +128,9 @@ func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 				_, err := w.Write(append(result, '\n'))
 				return err
 			})
-			return inference.AttemptResult{Err: e, Committed: true}
+			var usage usageCounter
+			usage.messages(result)
+			return inference.AttemptResult{Err: e, Committed: true, InputTokens: usage.input}
 		}
 		ctx, stop := context.WithCancelCause(attemptCtx)
 		defer stop(context.Canceled)
@@ -155,7 +157,12 @@ func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 			return inference.AttemptResult{Err: e}
 		}
 		started = true
-		return inference.AttemptResult{Err: writeMessagesStream(ctx, w, &diagnosticMessages{MessageStream: replay, r: execution, terminal: first.Terminal}, first, id, s.limits.IdleTimeout), Committed: true}
+		metered := &diagnosticMessages{MessageStream: replay, r: execution, terminal: first.Terminal}
+		if first.Type == "message_start" || first.Type == "message_delta" {
+			metered.usage.messages(first.Data)
+		}
+		writeErr := writeMessagesStream(ctx, w, metered, first, id, s.limits.IdleTimeout)
+		return inference.AttemptResult{Err: writeErr, Committed: true, InputTokens: metered.usage.input}
 	})
 	if finalErr != nil && !started {
 		_ = writeWithinRequest(execution.Context(), w, s.limits.IdleTimeout, func() error { writeMessagesError(w, finalErr, id); return nil })

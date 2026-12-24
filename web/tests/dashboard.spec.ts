@@ -258,3 +258,26 @@ test("returning from a saved model refreshes the registry", async ({
     page.getByRole("button", { name: /flash Enabled/ }),
   ).toContainText("Fresh registry description");
 });
+
+test("calibration grid retries and switches estimator without editing", async ({page})=>{
+ let first=true;
+ await page.route("**/call/calibration.get", async route=>{
+ if(first){first=false;await route.abort();return}
+ await route.continue();
+ });
+ await login(page);
+ await page.getByRole("button", { name: "Models", exact: true }).click();
+ await page.getByRole("button", { name: /flash Enabled/ }).click();
+ const panel=page.locator(".calibration");
+ await panel.getByRole("button",{name:"Retry"}).click();
+ await expect(panel.getByText("Collecting · 0 queries",{exact:true})).toHaveCount(8);
+ await panel.getByText("Evidence",{exact:true}).first().press("Enter");
+ await expect(panel.getByText("Model / profile / bucket · 0 / 0 / 0").first()).toBeVisible();
+ await panel.getByRole("button",{name:"Estimator"}).press("Enter");
+ await page.getByRole("menuitemradio",{name:"Messages"}).press("Enter");
+ await expect(panel.getByRole("button",{name:"Estimator"})).toContainText("Messages");
+ await page.setViewportSize({width:390,height:844});
+ await page.getByRole("button",{name:"Switch language"}).click();
+ await expect(panel.getByText("采集中 · 0 条查询",{exact:true})).toHaveCount(8);
+ expect(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+});

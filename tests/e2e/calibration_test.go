@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -112,5 +114,169 @@ func TestCalibrationInspectionMatchesGeneration(t *testing.T) {
 				t.Fatalf("wrong upstream: %s", sent["model"])
 			}
 		})
+	}
+}
+
+func TestDynamicCLIWorkflow(t *testing.T) {
+	i := newInstance(t)
+	i.provider()
+	i.put("models.put", model("alpha", true))
+	i.put("models.put", model("beta", false))
+	v := i.version()
+	input := map[string]any{"model_id": "alpha"}
+	restart := func() { i.server.Close(); i.close(); i.start() }
+	for _, id := range []string{"calibration.get", "calibration.list", "calibration.reset"} {
+		var out, stderr bytes.Buffer
+		if cli.Run(context.Background(), []string{"schema", id, "--url", i.server.URL}, nil, &out, &stderr) != 0 || !strings.Contains(out.String(), id) {
+			t.Fatal(id, stderr.String())
+		}
+		code, _ := i.request("POST", "/admin/v1/call/"+id, "inference-secret", `{"input":{}}`)
+		if code != 401 && code != 403 {
+			t.Fatal(id, code)
+		}
+	}
+	for _, x := range []struct{ cursor, model string }{{"", "alpha"}, {"alpha", "beta"}} {
+		in := map[string]any{"limit": 1}
+		if x.cursor != "" {
+			in["cursor"] = x.cursor
+		}
+		res := i.call("calibration.list", in, 0, "")
+		if !res.OK || !strings.Contains(string(res.Data), `"model_id":"`+x.model+`"`) {
+			t.Fatal(res.Error, string(res.Data))
+		}
+	}
+	check := func(n int) {
+		t.Helper()
+		var detail struct {
+			Queries int
+			Enabled bool
+			Groups  []json.RawMessage
+		}
+		r := i.call("calibration.get", input, 0, "")
+		if !r.OK || json.Unmarshal(r.Data, &detail) != nil || !detail.Enabled || detail.Queries != n || len(detail.Groups) != 16 {
+			t.Fatalf("expected %d observations: %v %.200s", n, r.Error, r.Data)
+		}
+	}
+	generate := func() {
+		t.Helper()
+		code, body := i.request("POST", "/v1/chat/completions", "inference-secret", `{"model":"alpha","messages":[{"role":"user","content":"`+strings.Repeat("a", 5000)+`"}]}`)
+		if code != 200 {
+			t.Fatalf("%d %.200s", code, body)
+		}
+		restart()
+		check(1)
+		r := i.call("records.list", map[string]any{}, 0, "")
+		if !r.OK || !bytes.Contains(r.Data, []byte(`"actual_input_tokens":3`)) || !bytes.Contains(r.Data, []byte(`"feedback_only":true`)) {
+			t.Fatalf("missing record: %.1500s", r.Data)
+		}
+	}
+	check(0)
+	generate()
+	if i.call("calibration.reset", input, v-1, "stale-reset").OK {
+		t.Fatal("accepted stale reset")
+	}
+	if i.call("calibration.reset", map[string]any{"model_id": "alpha", "length_bucket": "short"}, v, "bad-scope").OK {
+		t.Fatal("invalid scope")
+	}
+	for j, in := range []map[string]any{{"model_id": "alpha", "profile": "text", "length_bucket": "short"}, {"model_id": "alpha", "profile": "text"}, input} {
+		key := []string{"leaf-reset", "profile-reset", "target-reset"}[j]
+		res := i.call("calibration.reset", in, v, key)
+		if !res.OK || i.version() != v {
+			t.Fatal(res.Error, string(res.Data))
+		}
+		check(0)
+		generate()
+		again := i.call("calibration.reset", in, v, key)
+		if !again.OK || !bytes.Equal(again.Data, res.Data) {
+			t.Fatal("receipt replay failed")
+		}
+		if i.call("calibration.reset", map[string]any{"model_id": "beta"}, v, key).OK {
+			t.Fatal("accepted key conflict")
+		}
+		check(1)
+	}
+}
+
+func TestDynamicWireUsage(t *testing.T) {
+	i := newInstance(t)
+	payload := strings.Repeat("Z", 5000)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Stream   bool
+			Messages []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 1 || !bytes.Contains(body.Messages[0], []byte(payload)) {
+			t.Error("changed request")
+			w.WriteHeader(400)
+			return
+		}
+		if !body.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"id":"c","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112,"prompt_tokens_details":{"cached_tokens":100}}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte(`data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1234,"completion_tokens":1,"total_tokens":1235}}
+
+data: [DONE]
+
+`))
+	}))
+	defer upstream.Close()
+	i.put("providers.put", map[string]any{"id": "p", "base_url": upstream.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+	i.put("models.put", model("alpha", true))
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		for _, stream := range []bool{false, true} {
+			req, _ := http.NewRequest("POST", i.server.URL+path, strings.NewReader(fmt.Sprintf(`{"model":"auto","stream":%t,"messages":[{"role":"user","content":%q}],"max_tokens":100}`, stream, payload)))
+			req.Header.Set("Authorization", "Bearer inference-secret")
+			req.Header.Set("Content-Type", "application/json")
+			if path == "/v1/messages" {
+				req.Header.Set("anthropic-version", "2023-06-01")
+			}
+			res, err := i.server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != 200 || !bytes.Contains(raw, []byte("OK")) {
+				t.Fatalf("%s %t %s", path, stream, raw)
+			}
+		}
+	}
+	i.server.Close()
+	i.close()
+	i.start()
+	result := i.call("records.list", map[string]any{}, 0, "")
+	var data struct{ Records []routing.Record }
+	if !result.OK || json.Unmarshal(result.Data, &data) != nil || len(data.Records) != 4 {
+		t.Fatalf("missing attempts %.240s", result.Data)
+	}
+	counts := map[int64]int{}
+	for _, rec := range data.Records {
+		if len(rec.Attempts) != 1 || rec.Attempts[0].ContextUsage == nil {
+			t.Fatal(rec)
+		}
+		counts[rec.Attempts[0].ContextUsage.Actual]++
+	}
+	if counts[1111] != 2 || counts[1234] != 2 {
+		t.Fatal(counts)
+	}
+	detail := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+	var groups struct {
+		Groups []struct {
+			Method  string
+			Queries int
+		}
+	}
+	if json.Unmarshal(detail.Data, &groups) != nil {
+		t.Fatal(detail.Error)
+	}
+	sums := map[string]int{}
+	for _, g := range groups.Groups {
+		sums[g.Method] += g.Queries
+	}
+	if sums[routing.ContextEstimatorVersion] != 2 || sums[routing.NativeContextEstimatorVersion] != 2 {
+		t.Fatal(sums)
 	}
 }

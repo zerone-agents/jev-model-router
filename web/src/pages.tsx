@@ -1,3 +1,5 @@
+import { AttemptUsage } from "./calibration";
+import type { GenerationAttempt } from "./api";
 import { useEffect, useState } from "react";
 import {
   PageTitle,
@@ -428,6 +430,7 @@ function recordTimeFormatter(lang: Lang) {
   };
 }
 type TurnRecord = {
+  attempts?: GenerationAttempt[];
   request_id: string;
   query_id?: string;
   turn_count?: number;
@@ -508,6 +511,7 @@ function QueryTurns({ queryId, ...props }: PageProps & { queryId: string }) {
             </span>
             <TurnResult lang={lang} outcome={r.outcome} />
           </summary>
+          <AttemptUsage attempts={r.attempts} lang={lang} />
           <pre>{JSON.stringify(r, null, 2)}</pre>
         </details>
       ))}

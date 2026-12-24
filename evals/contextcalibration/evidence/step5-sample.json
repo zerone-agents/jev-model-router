@@ -1,0 +1,536 @@
+[
+  {
+    "ID": 0,
+    "Estimated": 3014,
+    "Input": 2213,
+    "Output": 31
+  },
+  {
+    "ID": 1,
+    "Estimated": 3281,
+    "Input": 2745,
+    "Output": 3
+  },
+  {
+    "ID": 2,
+    "Estimated": 18026,
+    "Input": 17328,
+    "Output": 13
+  },
+  {
+    "ID": 3,
+    "Estimated": 18281,
+    "Input": 15256,
+    "Output": 3
+  },
+  {
+    "ID": 4,
+    "Estimated": 75023,
+    "Input": 54863,
+    "Output": 21
+  },
+  {
+    "ID": 5,
+    "Estimated": 75284,
+    "Input": 59412,
+    "Output": 5
+  },
+  {
+    "ID": 6,
+    "Estimated": 140029,
+    "Input": 134358,
+    "Output": 3
+  },
+  {
+    "ID": 7,
+    "Estimated": 140312,
+    "Input": 116106,
+    "Output": 3
+  },
+  {
+    "ID": 8,
+    "Estimated": 3050,
+    "Input": 2409,
+    "Output": 30
+  },
+  {
+    "ID": 9,
+    "Estimated": 3268,
+    "Input": 3243,
+    "Output": 3
+  },
+  {
+    "ID": 10,
+    "Estimated": 18045,
+    "Input": 14918,
+    "Output": 22
+  },
+  {
+    "ID": 11,
+    "Estimated": 18253,
+    "Input": 13521,
+    "Output": 3
+  },
+  {
+    "ID": 12,
+    "Estimated": 75052,
+    "Input": 59072,
+    "Output": 12
+  },
+  {
+    "ID": 13,
+    "Estimated": 75245,
+    "Input": 72294,
+    "Output": 32
+  },
+  {
+    "ID": 14,
+    "Estimated": 140074,
+    "Input": 115808,
+    "Output": 28
+  },
+  {
+    "ID": 15,
+    "Estimated": 140244,
+    "Input": 102725,
+    "Output": 3
+  },
+  {
+    "ID": 16,
+    "Estimated": 3028,
+    "Input": 2918,
+    "Output": 12
+  },
+  {
+    "ID": 17,
+    "Estimated": 3340,
+    "Input": 2916,
+    "Output": 3
+  },
+  {
+    "ID": 18,
+    "Estimated": 18023,
+    "Input": 13185,
+    "Output": 16
+  },
+  {
+    "ID": 19,
+    "Estimated": 18273,
+    "Input": 14540,
+    "Output": 32
+  },
+  {
+    "ID": 20,
+    "Estimated": 75033,
+    "Input": 72015,
+    "Output": 32
+  },
+  {
+    "ID": 21,
+    "Estimated": 75313,
+    "Input": 62385,
+    "Output": 22
+  },
+  {
+    "ID": 22,
+    "Estimated": 140036,
+    "Input": 102419,
+    "Output": 3
+  },
+  {
+    "ID": 23,
+    "Estimated": 140260,
+    "Input": 110545,
+    "Output": 3
+  },
+  {
+    "ID": 24,
+    "Estimated": 3108,
+    "Input": 2580,
+    "Output": 3
+  },
+  {
+    "ID": 25,
+    "Estimated": 3276,
+    "Input": 2573,
+    "Output": 5
+  },
+  {
+    "ID": 26,
+    "Estimated": 18036,
+    "Input": 14204,
+    "Output": 32
+  },
+  {
+    "ID": 27,
+    "Estimated": 18264,
+    "Input": 17644,
+    "Output": 3
+  },
+  {
+    "ID": 28,
+    "Estimated": 75079,
+    "Input": 62072,
+    "Output": 32
+  },
+  {
+    "ID": 29,
+    "Estimated": 75279,
+    "Input": 55228,
+    "Output": 3
+  },
+  {
+    "ID": 30,
+    "Estimated": 140015,
+    "Input": 110205,
+    "Output": 12
+  },
+  {
+    "ID": 31,
+    "Estimated": 140265,
+    "Input": 134737,
+    "Output": 3
+  },
+  {
+    "ID": 32,
+    "Estimated": 3046,
+    "Input": 2238,
+    "Output": 32
+  },
+  {
+    "ID": 33,
+    "Estimated": 3282,
+    "Input": 2745,
+    "Output": 2
+  },
+  {
+    "ID": 34,
+    "Estimated": 18031,
+    "Input": 17301,
+    "Output": 12
+  },
+  {
+    "ID": 35,
+    "Estimated": 18281,
+    "Input": 15258,
+    "Output": 3
+  },
+  {
+    "ID": 36,
+    "Estimated": 75014,
+    "Input": 54861,
+    "Output": 20
+  },
+  {
+    "ID": 37,
+    "Estimated": 75288,
+    "Input": 59411,
+    "Output": 3
+  },
+  {
+    "ID": 38,
+    "Estimated": 140039,
+    "Input": 134422,
+    "Output": 3
+  },
+  {
+    "ID": 39,
+    "Estimated": 140256,
+    "Input": 116091,
+    "Output": 24
+  },
+  {
+    "ID": 40,
+    "Estimated": 3050,
+    "Input": 2409,
+    "Output": 31
+  },
+  {
+    "ID": 41,
+    "Estimated": 3264,
+    "Input": 3250,
+    "Output": 32
+  },
+  {
+    "ID": 42,
+    "Estimated": 18051,
+    "Input": 14918,
+    "Output": 15
+  },
+  {
+    "ID": 43,
+    "Estimated": 18254,
+    "Input": 13521,
+    "Output": 3
+  },
+  {
+    "ID": 44,
+    "Estimated": 75048,
+    "Input": 59073,
+    "Output": 32
+  },
+  {
+    "ID": 45,
+    "Estimated": 75253,
+    "Input": 72390,
+    "Output": 32
+  },
+  {
+    "ID": 46,
+    "Estimated": 140100,
+    "Input": 115753,
+    "Output": 31
+  },
+  {
+    "ID": 47,
+    "Estimated": 140277,
+    "Input": 102752,
+    "Output": 3
+  },
+  {
+    "ID": 48,
+    "Estimated": 3033,
+    "Input": 2916,
+    "Output": 3
+  },
+  {
+    "ID": 49,
+    "Estimated": 3340,
+    "Input": 2914,
+    "Output": 3
+  },
+  {
+    "ID": 50,
+    "Estimated": 18047,
+    "Input": 13211,
+    "Output": 32
+  },
+  {
+    "ID": 51,
+    "Estimated": 18268,
+    "Input": 14540,
+    "Output": 3
+  },
+  {
+    "ID": 52,
+    "Estimated": 75026,
+    "Input": 71957,
+    "Output": 28
+  },
+  {
+    "ID": 53,
+    "Estimated": 75299,
+    "Input": 62394,
+    "Output": 32
+  },
+  {
+    "ID": 54,
+    "Estimated": 140033,
+    "Input": 102392,
+    "Output": 3
+  },
+  {
+    "ID": 55,
+    "Estimated": 140251,
+    "Input": 110546,
+    "Output": 3
+  },
+  {
+    "ID": 56,
+    "Estimated": 3110,
+    "Input": 2574,
+    "Output": 3
+  },
+  {
+    "ID": 57,
+    "Estimated": 3249,
+    "Input": 2549,
+    "Output": 3
+  },
+  {
+    "ID": 58,
+    "Estimated": 18036,
+    "Input": 14203,
+    "Output": 20
+  },
+  {
+    "ID": 59,
+    "Estimated": 18272,
+    "Input": 17627,
+    "Output": 3
+  },
+  {
+    "ID": 60,
+    "Estimated": 75098,
+    "Input": 62059,
+    "Output": 32
+  },
+  {
+    "ID": 61,
+    "Estimated": 75271,
+    "Input": 55226,
+    "Output": 3
+  },
+  {
+    "ID": 62,
+    "Estimated": 140025,
+    "Input": 110208,
+    "Output": 27
+  },
+  {
+    "ID": 63,
+    "Estimated": 140254,
+    "Input": 134716,
+    "Output": 32
+  },
+  {
+    "ID": 64,
+    "Estimated": 910150,
+    "Input": 665685,
+    "Output": 28
+  },
+  {
+    "ID": 65,
+    "Estimated": 920246,
+    "Input": 724408,
+    "Output": 32
+  },
+  {
+    "ID": 66,
+    "Estimated": 930133,
+    "Input": 892774,
+    "Output": 3
+  },
+  {
+    "ID": 67,
+    "Estimated": 940305,
+    "Input": 777172,
+    "Output": 4
+  },
+  {
+    "ID": 68,
+    "Estimated": 950160,
+    "Input": 694945,
+    "Output": 5
+  },
+  {
+    "ID": 69,
+    "Estimated": 960270,
+    "Input": 755914,
+    "Output": 32
+  },
+  {
+    "ID": 70,
+    "Estimated": 970142,
+    "Input": 931214,
+    "Output": 3
+  },
+  {
+    "ID": 71,
+    "Estimated": 980309,
+    "Input": 810411,
+    "Output": 4
+  },
+  {
+    "ID": 72,
+    "Estimated": 910143,
+    "Input": 716447,
+    "Output": 6
+  },
+  {
+    "ID": 73,
+    "Estimated": 920280,
+    "Input": 883316,
+    "Output": 32
+  },
+  {
+    "ID": 74,
+    "Estimated": 930157,
+    "Input": 769007,
+    "Output": 29
+  },
+  {
+    "ID": 75,
+    "Estimated": 940279,
+    "Input": 687701,
+    "Output": 2
+  },
+  {
+    "ID": 76,
+    "Estimated": 950154,
+    "Input": 747951,
+    "Output": 32
+  },
+  {
+    "ID": 77,
+    "Estimated": 960265,
+    "Input": 921377,
+    "Output": 3
+  },
+  {
+    "ID": 78,
+    "Estimated": 970175,
+    "Input": 801974,
+    "Output": 5
+  },
+  {
+    "ID": 79,
+    "Estimated": 980260,
+    "Input": 716937,
+    "Output": 3
+  },
+  {
+    "ID": 80,
+    "Estimated": 910152,
+    "Input": 873703,
+    "Output": 5
+  },
+  {
+    "ID": 81,
+    "Estimated": 920334,
+    "Input": 760807,
+    "Output": 3
+  },
+  {
+    "ID": 82,
+    "Estimated": 930147,
+    "Input": 680410,
+    "Output": 32
+  },
+  {
+    "ID": 83,
+    "Estimated": 940245,
+    "Input": 740157,
+    "Output": 3
+  },
+  {
+    "ID": 84,
+    "Estimated": 950157,
+    "Input": 911992,
+    "Output": 30
+  },
+  {
+    "ID": 85,
+    "Estimated": 960275,
+    "Input": 793741,
+    "Output": 4
+  },
+  {
+    "ID": 86,
+    "Estimated": 970147,
+    "Input": 709582,
+    "Output": 2
+  },
+  {
+    "ID": 87,
+    "Estimated": 980249,
+    "Input": 771626,
+    "Output": 32
+  },
+  {
+    "ID": 88,
+    "Estimated": 910245,
+    "Input": 752466,
+    "Output": 21
+  }
+]

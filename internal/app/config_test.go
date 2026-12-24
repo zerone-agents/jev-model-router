@@ -127,3 +127,14 @@ func TestReuseConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestDynamicCalibrationSwitch(t *testing.T) {
+	cfg, err := LoadConfig("", env(nil))
+	if err != nil || !cfg.DynamicCalibration {
+		t.Fatal("expected enabled")
+	}
+	cfg, err = LoadConfig("", env(map[string]string{"JEV_ROUTER_DYNAMIC_CALIBRATION_ENABLED": "false"}))
+	if err != nil || cfg.DynamicCalibration {
+		t.Fatal("expected disabled")
+	}
+}

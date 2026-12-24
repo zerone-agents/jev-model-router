@@ -10,6 +10,7 @@ import (
 // Text uses UTF-8 bytes/4; schemas use compact JSON bytes and tool arguments
 // use decoded argument-string bytes. Images and framing are separate reserves.
 type ContextEstimate struct {
+	ExplicitReserve bool `json:"-"`
 	// Coverage metadata is produced while examining the complete input, never
 	// inferred from a lossy decision projection or an opaque total-only count.
 	CoverageKnown   bool     `json:"-"`
@@ -153,5 +154,7 @@ func TargetRequest(t Target, r Request) Request {
 	return r
 }
 func EstimateTargetContext(t Target, r Request) (ContextEstimate, error) {
-	return EstimateRequestContext(TargetRequest(t, r))
+	e, err := EstimateRequestContext(TargetRequest(t, r))
+	e.ExplicitReserve = r.Options["max_completion_tokens"] != nil
+	return e, err
 }

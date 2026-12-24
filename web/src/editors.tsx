@@ -1,3 +1,4 @@
+import { CalibrationGrid } from "./calibration";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ErrorBox,
@@ -279,6 +280,7 @@ function Editor(props: Props & { initial: Snapshot }) {
                 </span>
               ))}
           </div>
+          <CalibrationGrid {...props} modelId={snapshot.model.id} />
           <p className="read-only">
             {text(
               lang,

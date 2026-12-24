@@ -165,7 +165,22 @@ Inspect exposes optional `context_estimate` with semantic_bytes_v1 component acc
 
 ### Calibrate model capacity
 
-For near-limit Auto capacity errors, read [context calibration](../../docs/context-calibration.md)
+For near-limit Auto capacity errors, discover the calibration operations.
+Read `status.get.dynamic_calibration`, page through `calibration.list` with
+`next_cursor` as `cursor`, then call `calibration.get` with the model ID in
+`model_id`. Compare the matching estimator, profile and length bucket against
+`route.inspect.capacity_checks` for Chat. For Messages use a real generation
+record. Compare `attempts[].context_usage` with actual generation usage and
+keep decision tokens separate. Unknown counts provide no evidence.
+
+Only reset when authorized. Call `calibration.reset` with `model_id` and
+optionally `profile` or both `profile` and `length_bucket`. This clears the
+selected scope across estimators and invalidates dependent coverage. Supply
+the current version and one idempotency key. Replay the same envelope after
+uncertainty. Read back affected groups and check that the manual configuration
+remains intact. New observations can arrive immediately after reset.
+
+For manual cold start, read [context calibration](../../docs/context-calibration.md)
 before measuring or changing a factor. Discover `models.put`, `providers.get` and
 `route.inspect`; only write calibration after the independent holdout gates pass.
 Use the versioned CLI write/readback workflow, matching the actual provider,

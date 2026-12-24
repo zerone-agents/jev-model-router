@@ -96,6 +96,13 @@ test("reuse badge translates and keeps raw diagnostics", async ({ page }) => {
         request_id: "tool-follow-up",
         query_id: "tool-root",
         turn_count: 1,
+        attempts: [
+          { index: 1, stage: "generation", model_id: "alpha" },
+          { index: 2, stage: "generation", model_id: "beta", context_usage: {
+            estimated_input_tokens: 200000, adjusted_input_tokens: 220000,
+            actual_input_tokens: 219900, output_reserve: 8192, factor_bps: 11000, source: "dynamic",
+          } },
+        ],
         path: "tool_continuation_reuse",
         reuse: { status: "hit", selection_call_saved: true },
         outcome: "success",
@@ -118,5 +125,7 @@ test("reuse badge translates and keeps raw diagnostics", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByText("复用", { exact: true })).toBeVisible();
   await page.getByText("Turn 1", { exact: true }).click();
+  await expect(page.getByText("实际输入 219900")).toBeVisible();
+  await expect(page.getByText("无输入用量")).toBeVisible();
   await expect(page.getByText(/selection_call_saved/)).toBeVisible();
 });

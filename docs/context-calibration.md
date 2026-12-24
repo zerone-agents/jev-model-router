@@ -5,7 +5,76 @@ validated for one configured model. It does not measure model intelligence or
 cost. The first acceptance target is Step 3.7 Flash; routing logic contains no
 provider or model name exceptions. Tracked by [Issue #40](https://github.com/zerone-agents/jev-model-router/issues/40).
 
-## Configure through the CLI
+## Automatic learning
+
+Learning is on by default. Read runtime health and the effective policy with
+Settings credentials. Substitute the configured ID and current version.
+
+```sh
+jev-router schema calibration.get
+printf '%s' '{}' | jev-router call status.get --json -
+printf '%s' '{"limit":20}' | jev-router call calibration.list --json -
+printf '%s' '{"model_id":"example"}' | jev-router call calibration.get --json -
+```
+
+The shared planner checks trusted exact counts first. Otherwise it can apply
+one validated dynamic factor, a matching manual text factor or the base
+estimate, in that order. Never multiply factors together. Explicit targets
+remain unscreened. The estimate in their generation record is feedback only.
+The Dashboard shows each estimator separately and expanded Turns show each
+attempt's estimated, adjusted and measured input.
+
+Chat and native Messages have independent bindings. Tools anywhere in history
+select the tools profile. Media, structured responses, unclassified input and
+opaque signatures exclude the request. Only known complete inputs of at least
+1024 estimated tokens qualify. Bucket boundaries are 8192, 65536 and 131072.
+Output reserve is separate. Successful input usage includes disjoint cache
+reads and writes once. Missing, partial and conflicting usage cannot train.
+
+Each node keeps up to 200 independent Queries for 30 days. Each contributes
+one nearest-rank P95 of actual-to-estimated Turn ratios. Unlinked requests
+count separately. More than 1024 Turns invalidate a Query. Model and profile
+proposals still need fresh validation at the destination bucket. The bucket
+alone may relax admission against any incumbent, manual or base reference.
+Use P95 across Queries and a single 5% safety uplift for reductions. Ignore
+changes below 2%. Closed challengers require 20 new Queries to renew.
+
+Ordinary validation needs 30 learning and 20 new validation Queries, with
+10 fits and 10 overflows near the window. Relaxation needs 60 learning and
+at least 40 validation Queries, including 30 fits and 30 overflows from
+distinct Queries. Consequently the latter needs at least 60 validation
+Queries. Boundary occupancy is 90 to 110 percent. A deterministic subset of
+measured inputs above 80 percent can simulate a just-over-limit reserve
+only within a previously observed explicit successful reserve. The service
+requires lower mean absolute percentage error than base, at most 5 percent
+underestimation, zero verified false admissions and at most 10 percent false
+exclusions among fits. Missing evidence leaves the existing source in use.
+Three consecutive severe underestimates, more than three low estimates in
+20 Queries, two confirmed overflows or sustained excessive overestimation
+can suspend an active policy. A newly admitted confirmed overflow fences it
+immediately. Forced fallback does not count against that admission decision.
+
+The local SQLite worker drains a 1024-entry queue every five seconds. Check
+drop and degradation flags before interpreting coverage. Learning has a
+64 MiB encoded budget, independent of record retention. The worker removes
+expired evidence and evicts old evidence with dependent authorizations.
+A changed target starts fresh. Credential, proxy and description edits retain
+committed evidence. Capacity changes require revalidation. Unclean shutdown
+invalidates pending validation and suspends relaxing policies.
+
+To clear one bucket across both protocols, obtain authorization and use a
+fresh key for this operation. Reuse the identical key and input on retry.
+
+```sh
+printf '%s' '{"model_id":"example","profile":"tools","length_bucket":"extra_long"}' |
+  jev-router call calibration.reset --json - --expected-version "$VERSION" --idempotency-key "$KEY"
+```
+
+Omit the bucket to reset a profile or both selectors to reset the model.
+Read back the detail and verify the reset scope. Manual configuration stays
+intact. Real feedback may arrive before the next read.
+
+## Configure manual calibration through the CLI
 
 1. Discover `models.put`, `models.get`, `providers.get` and `route.inspect` on the
    running instance. Read the model, provider and configuration version.
@@ -72,7 +141,7 @@ Settings write after the feature is deployed; accepted behavior ships directly.
 
 ## Boundaries and regression coverage
 
-Only text input is covered, including text blocks and code/JSON pasted as text.
+Only text input is covered by manual calibration, including text blocks and code/JSON pasted as text.
 Images, tool definitions, calls/results anywhere in history, tool choice,
 structured output and unclassified content bypass the factor for the whole
 request. Inspection identifies skipped categories. Native cache and opaque

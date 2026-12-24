@@ -7,6 +7,7 @@ import (
 
 // AttemptSummary is safe to persist; detailed upstream bodies are response-only.
 type AttemptSummary struct {
+	ContextUsage    *ContextUsage  `json:"context_usage,omitempty"`
 	Reuse           *reuse.Report  `json:"reuse,omitempty"`
 	EffectiveEffort string         `json:"effective_effort,omitempty"`
 	DecisionUsage   *DecisionUsage `json:"decision_usage,omitempty"`
