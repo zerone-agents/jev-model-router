@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"io"
 	"strings"
@@ -20,6 +21,7 @@ type anthropicUpstreamValidation struct {
 	secret            string
 	mu                sync.Mutex
 	terminalVerified  bool
+	usageConflict     bool
 	failure           error
 	body              nativeResponse
 	started           bool
@@ -160,6 +162,7 @@ func (r *anthropicUpstreamReader) ReadEvent() (string, []byte, error) {
 	return r.fail(nativeError(502)) // Plain EOF before verified message_stop is truncation.
 }
 func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
+	duplicate := (typ == "message_start" || typ == "message_delta" || typ == "message_stop") && jsoncheck.RejectDuplicateKeys(raw) != nil
 	var event struct {
 		Type    string          `json:"type"`
 		Message *nativeResponse `json:"message"`
@@ -181,6 +184,9 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 	if json.Unmarshal(raw, &event) != nil || event.Type != typ {
 		return nativeError(502)
 	}
+	if duplicate {
+		s.usageConflict = true
+	}
 	if typ == "error" {
 		err := nativeReportedEventError(event.Error.Type, raw, s.secret)
 		return err
@@ -193,6 +199,9 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 			return nativeError(502)
 		}
 		s.body = *event.Message
+		if s.usageConflict && s.body.Usage != nil {
+			s.body.Usage.conflict = true
+		}
 		s.started = true
 		s.open = -1
 		s.ids = map[string]bool{}
@@ -325,11 +334,17 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 			s.body.Stop = *event.Delta.Stop
 			s.stopped = true
 		}
+		if s.usageConflict && s.body.Usage != nil {
+			s.body.Usage.conflict = true
+		}
 		if event.Usage != nil {
 			if s.body.Usage == nil {
 				s.body.Usage = &nativeUsage{}
 			}
 			a, b := s.body.Usage, event.Usage
+			if s.usageConflict || b.conflict {
+				a.conflict = true
+			}
 			a.creation.Observe(b.Creation)
 			// Output grows across deltas, but input and cache partitions must agree.
 			for _, pair := range [][2]*int64{{a.Input, b.Input}, {a.Read, b.Read}, {a.Write, b.Write}} {

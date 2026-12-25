@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"math"
 	"reflect"
@@ -80,6 +81,7 @@ func nativeFinish(stop string) (string, error) {
 	}
 }
 func anthropicUpstreamCompletion(in *schemas.BifrostChatResponse, raw json.RawMessage, tools, signatureOptional bool) (routing.Completion, error) {
+	duplicate := jsoncheck.RejectDuplicateKeys(raw) != nil
 	var body nativeResponse
 	if json.Unmarshal(raw, &body) != nil || body.Type != "message" || body.Role != "assistant" || body.ID == "" {
 		return routing.Completion{}, nativeError(502)
@@ -162,6 +164,9 @@ func anthropicUpstreamCompletion(in *schemas.BifrostChatResponse, raw json.RawMe
 	out.Choices[0].FinishReason = &finish
 	out.Usage = nil
 	if body.Usage != nil {
+		if duplicate {
+			body.Usage.conflict = true
+		}
 		out.Usage, e = body.Usage.normalized()
 	}
 	return out, e

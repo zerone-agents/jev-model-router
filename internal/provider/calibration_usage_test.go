@@ -42,3 +42,50 @@ func TestNativeCachedToolsBypassCalibration(t *testing.T) {
 		}
 	}
 }
+
+func TestChatEvidenceRejectsDuplicateFinishWithoutUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames []string
+	}{
+		{
+			name: "dup_finish_error_then_stop_no_usage",
+			frames: []string{
+				`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"error","finish_reason":"stop"}]}`,
+				`{"id":"c","choices":[],"usage":{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}}`,
+			},
+		},
+		{
+			name: "dup_finish_error_then_null_no_usage",
+			frames: []string{
+				`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"error","finish_reason":null}]}`,
+				`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`{"id":"c","choices":[],"usage":{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}}`,
+			},
+		},
+		{
+			name: "dup_choices_key_no_usage",
+			frames: []string{
+				`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"error"}],"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}`,
+				`{"id":"c","choices":[],"usage":{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}}`,
+			},
+		},
+		{
+			name: "dup_usage_then_null",
+			frames: []string{
+				`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9999,"completion_tokens":1,"total_tokens":10000},"usage":null}`,
+				`{"id":"c","choices":[],"usage":{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}}`,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var e chatEvidence
+			for _, f := range tc.frames {
+				e.observe(f)
+			}
+			if !e.invalid || e.verified(1111) != 0 {
+				t.Fatalf("invalid=%v verified=%d want invalid=true verified=0", e.invalid, e.verified(1111))
+			}
+		})
+	}
+}

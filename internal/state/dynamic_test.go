@@ -329,3 +329,74 @@ func TestResetPreservesSiblingWindow(t *testing.T) {
 		t.Fatalf("next validation delayed: %+v", pair)
 	}
 }
+
+func TestResetExpiryAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Unix(1800000000, 0)
+	current := t0
+	path := filepath.Join(t.TempDir(), "db")
+	s, err := Open(path, func() time.Time { return current })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := routing.Target{
+		Provider: routing.Provider{ID: "p", BaseURL: "https://example.com/v1", SecretRef: "env:KEY"},
+		Model:    routing.Model{ID: "a", ProviderID: "p", UpstreamName: "a", Description: "text", Location: "cloud", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 256000}},
+	}
+	cfg.Models = []routing.Model{target.Model}
+	cfg.Providers = []routing.Provider{target.Provider}
+	key := routing.CalibrationKey(target, routing.ContextEstimatorVersion)
+	book := cal.NewBook(256000, cal.Base)
+	textLeaf := cal.Scope{Profile: "text", Bucket: "long"}
+	toolsLeaf := cal.Scope{Profile: "tools", Bucket: "long"}
+	book.Add(t0, cal.Observation{Query: "A", Turn: "t1", Leaf: textLeaf, Measurement: cal.Measurement{Input: 100000, Actual: 110000, Reserve: 4000}})
+	book.Add(t0.Add(time.Hour), cal.Observation{Query: "B", Turn: "t1", Leaf: toolsLeaf, Measurement: cal.Measurement{Input: 100000, Actual: 120000, Reserve: 4000}})
+	book.Add(t0.Add(24*time.Hour), cal.Observation{Query: "A", Turn: "t2", Leaf: toolsLeaf, Measurement: cal.Measurement{Input: 100000, Actual: 130000, Reserve: 4000}})
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = save(ctx, tx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = persistBook(ctx, tx, key, book, t0.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	current = t0.Add(25 * time.Hour)
+	s.StartCalibration(true)
+	reset := management.Call{CapabilityID: "calibration.reset", Input: []byte(`{"model_id":"a","profile":"text"}`), ExpectedVersion: &cfg.Version, IdempotencyKey: "reset-text-expiry"}
+	if _, err = s.Apply(ctx, "settings", reset, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.StopCalibration()
+	s.Close()
+
+	// Restart at 30 days + 2 hours: B must expire from model level while A remains.
+	current = t0.Add(cal.Lifetime + 2*time.Hour)
+	s, err = Open(path, func() time.Time { return current })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rt := s.StartCalibration(true)
+	defer s.StopCalibration()
+	restored := rt.View().Data[key]
+	if restored == nil {
+		t.Fatal("missing restored book")
+	}
+	if got := restored.Ratios(cal.Scope{}); len(got) != 1 {
+		t.Fatalf("model-level votes=%d (%v), want 1", len(got), got)
+	}
+	if _, ok := restored.Nodes[cal.Scope{}.Key()].Queries["A"]; !ok {
+		t.Fatal("expected query A to survive at model level")
+	}
+}

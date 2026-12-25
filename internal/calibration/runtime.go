@@ -275,8 +275,10 @@ func (b *Book) Clone() *Book {
 
 func (b *Book) Expired(now time.Time) bool {
 	for _, n := range b.Nodes {
-		if len(n.Order) > 0 && !now.Before(n.Queries[n.Order[0]].Created.Add(Lifetime)) {
-			return true
+		for _, id := range n.Order {
+			if !now.Before(n.Queries[id].Created.Add(Lifetime)) {
+				return true
+			}
 		}
 	}
 	for _, d := range b.Leaves {

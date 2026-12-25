@@ -36,11 +36,7 @@ func (e *chatEvidence) observe(raw any) {
 			Details map[string]json.RawMessage `json:"prompt_tokens_details"`
 		}
 	}
-	if json.Unmarshal(rawFrame, &frame) != nil {
-		e.invalid = true
-		return
-	}
-	if frame.Usage != nil && jsoncheck.RejectDuplicateKeys(rawFrame) != nil {
+	if jsoncheck.RejectDuplicateKeys(rawFrame) != nil || json.Unmarshal(rawFrame, &frame) != nil {
 		e.invalid = true
 		return
 	}

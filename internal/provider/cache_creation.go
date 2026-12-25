@@ -3,6 +3,8 @@ package provider
 import (
 	"encoding/json"
 	"math"
+
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 )
 
 // CacheCreation checks the two Anthropic TTL partitions across message_start
@@ -14,6 +16,10 @@ type CacheCreation struct {
 
 func (c *CacheCreation) Observe(raw json.RawMessage) {
 	if len(raw) == 0 {
+		return
+	}
+	if jsoncheck.RejectDuplicateKeys(raw) != nil {
+		c.invalid = true
 		return
 	}
 	var fields map[string]json.RawMessage

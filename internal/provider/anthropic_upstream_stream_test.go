@@ -274,3 +274,48 @@ func TestNativeConflictingInputCannotTrainChat(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeDuplicateUsageKeysCannotTrainChatSSE(t *testing.T) {
+	validStart := nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":1111,"output_tokens":0,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}}`)
+	validEnd := nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}`) + nativeFrame("message_stop", `{"type":"message_stop"}`)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "message_start_dup_input",
+			body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9999,"input_tokens":1111,"output_tokens":0,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}}`) + nativeText() + validEnd,
+		},
+		{
+			name: "message_start_dup_cache_creation",
+			body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":1111,"output_tokens":0,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":9999,"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}}`) + nativeText() + validEnd,
+		},
+		{
+			name: "message_start_dup_usage_obj",
+			body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":9999,"output_tokens":0},"usage":{"input_tokens":1111,"output_tokens":0,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}}`) + nativeText() + validEnd,
+		},
+		{
+			name: "message_delta_dup_input",
+			body: validStart + nativeText() + nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":9999,"input_tokens":1111,"output_tokens":1}}`) + nativeFrame("message_stop", `{"type":"message_stop"}`),
+		},
+		{
+			name: "message_delta_dup_usage_then_null",
+			body: validStart + nativeText() + nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":9999,"output_tokens":1},"usage":null}`) + nativeFrame("message_stop", `{"type":"message_stop"}`),
+		},
+		{
+			name: "message_delta_dup_stop_reason",
+			body: validStart + nativeText() + nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"refusal","stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}`) + nativeFrame("message_stop", `{"type":"message_stop"}`),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events, err := collectNative(t, tc.body)
+			if err != nil || len(events) == 0 {
+				t.Fatalf("normal stream passthrough failed: %v", err)
+			}
+			u := events[len(events)-1].Usage
+			if u == nil || u.InputTokens != 4111 || !u.Unverified {
+				t.Fatalf("usage=%+v want InputTokens=4111 Unverified=true", u)
+			}
+		})
+	}
+}

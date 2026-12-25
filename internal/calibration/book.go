@@ -170,9 +170,13 @@ func (d *Destination) suspend() {
 
 func (b *Book) Expire(now time.Time) {
 	for _, n := range b.Nodes {
-		for len(n.Order) > 0 && !now.Before(n.Queries[n.Order[0]].Created.Add(Lifetime)) {
-			n.remove(n.Order[0])
-		}
+		n.Order = slices.DeleteFunc(n.Order, func(id string) bool {
+			if !now.Before(n.Queries[id].Created.Add(Lifetime)) {
+				delete(n.Queries, id)
+				return true
+			}
+			return false
+		})
 	}
 	for _, d := range b.Leaves {
 		if d.Winner.Generation != 0 && !now.Before(d.Winner.Deadline) {
@@ -404,7 +408,18 @@ func (b *Book) rebuildParents(reset Scope) {
 			delete(b.Nodes, Scope{Profile: profile}.Key())
 		}
 	}
-	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.q.First, b.q.First) })
+	slices.SortFunc(rows, func(a, b row) int {
+		if c := a.q.Created.Compare(b.q.Created); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.q.First, b.q.First); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.id, b.id); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.leaf.Key(), b.leaf.Key())
+	})
 	for _, r := range rows {
 		for _, scope := range []Scope{{}, {Profile: r.leaf.Profile}} {
 			if scope.Profile != "" && reset.Profile != "" && scope.Profile != reset.Profile {
@@ -415,10 +430,13 @@ func (b *Book) rebuildParents(reset Scope) {
 				n = &Node{}
 				b.Nodes[scope.Key()] = n
 			}
+			if q := n.Queries[r.id]; q != nil && r.q.First < q.First {
+				q.First = r.q.First
+			}
 			if r.q.Incomplete {
 				// A surviving sibling may have replayed a partial vote for this Query.
 				q := n.ensureQuery(r.q.Created, r.q.First, r.id)
-				*q = Query{First: q.First, Created: q.Created, Incomplete: true}
+				*q = Query{First: min(q.First, r.q.First), Created: q.Created, Incomplete: true}
 			}
 			for id, m := range r.q.Turns {
 				n.record(r.q.Created, r.q.First, Observation{Query: r.id, Turn: id, Measurement: m})

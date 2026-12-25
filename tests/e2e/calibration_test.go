@@ -449,3 +449,146 @@ data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-min
 		})
 	}
 }
+
+func TestCalibrationDuplicateUsageAndFinishRegression(t *testing.T) {
+	t.Run("anthropic-chat-json-duplicate-usage", func(t *testing.T) {
+		i := newInstance(t)
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","model":"alpha","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":9999,"input_tokens":1111,"output_tokens":1,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}`)
+		}))
+		defer up.Close()
+		i.put("providers.put", map[string]any{"id": "p", "protocol": "anthropic", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+		i.put("models.put", model("alpha", true))
+		code, body := i.request("POST", "/v1/chat/completions", "inference-secret", fmt.Sprintf(`{"model":"auto","stream":false,"max_tokens":100,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("a", 5000)))
+		if code != 200 || !bytes.Contains(body, []byte("OK")) {
+			t.Fatalf("response %d %.200s", code, body)
+		}
+		i.server.Close()
+		i.close()
+		i.start()
+		records := i.call("records.list", map[string]any{}, 0, "")
+		var listed struct{ Records []routing.Record }
+		if !records.OK || json.Unmarshal(records.Data, &listed) != nil || len(listed.Records) != 1 || len(listed.Records[0].Attempts) != 1 || listed.Records[0].Attempts[0].ContextUsage == nil || listed.Records[0].Attempts[0].ContextUsage.Actual != 0 {
+			t.Fatalf("expected actual=0 in record: %.400s", records.Data)
+		}
+		result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+		var data struct{ Queries int }
+		if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != 0 {
+			t.Fatalf("queries=%d want=0", data.Queries)
+		}
+	})
+
+	t.Run("anthropic-chat-sse-duplicate-usage", func(t *testing.T) {
+		i := newInstance(t)
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"alpha\",\"content\":[],\"usage\":{\"input_tokens\":9999,\"input_tokens\":1111,\"output_tokens\":0,\"cache_creation_input_tokens\":3000,\"cache_creation\":{\"ephemeral_5m_input_tokens\":3000,\"ephemeral_1h_input_tokens\":0}}}}\n\n"+
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n"+
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n"+
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}))
+		defer up.Close()
+		i.put("providers.put", map[string]any{"id": "p", "protocol": "anthropic", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+		i.put("models.put", model("alpha", true))
+		code, body := i.request("POST", "/v1/chat/completions", "inference-secret", fmt.Sprintf(`{"model":"auto","stream":true,"max_tokens":100,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("a", 5000)))
+		if code != 200 || !bytes.Contains(body, []byte("OK")) {
+			t.Fatalf("response %d %.200s", code, body)
+		}
+		i.server.Close()
+		i.close()
+		i.start()
+		records := i.call("records.list", map[string]any{}, 0, "")
+		var listed struct{ Records []routing.Record }
+		if !records.OK || json.Unmarshal(records.Data, &listed) != nil || len(listed.Records) != 1 || len(listed.Records[0].Attempts) != 1 || listed.Records[0].Attempts[0].ContextUsage == nil || listed.Records[0].Attempts[0].ContextUsage.Actual != 0 {
+			t.Fatalf("expected actual=0 in record: %.400s", records.Data)
+		}
+		result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+		var data struct{ Queries int }
+		if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != 0 {
+			t.Fatalf("queries=%d want=0", data.Queries)
+		}
+	})
+
+	t.Run("anthropic-chat-sse-message-delta-duplicate-usage", func(t *testing.T) {
+		i := newInstance(t)
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"alpha\",\"content\":[],\"usage\":{\"input_tokens\":1111,\"output_tokens\":0,\"cache_creation_input_tokens\":3000,\"cache_creation\":{\"ephemeral_5m_input_tokens\":3000,\"ephemeral_1h_input_tokens\":0}}}}\n\n"+
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n"+
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":9999,\"input_tokens\":1111,\"output_tokens\":1}}\n\n"+
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}))
+		defer up.Close()
+		i.put("providers.put", map[string]any{"id": "p", "protocol": "anthropic", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+		i.put("models.put", model("alpha", true))
+		code, body := i.request("POST", "/v1/chat/completions", "inference-secret", fmt.Sprintf(`{"model":"auto","stream":true,"max_tokens":100,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("a", 5000)))
+		if code != 200 || !bytes.Contains(body, []byte("OK")) {
+			t.Fatalf("response %d %.200s", code, body)
+		}
+		i.server.Close()
+		i.close()
+		i.start()
+		result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+		var data struct{ Queries int }
+		if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != 0 {
+			t.Fatalf("queries=%d want=0", data.Queries)
+		}
+	})
+
+	for _, path := range []string{"chat/completions", "messages"} {
+		t.Run("duplicate-finish-without-usage-"+path, func(t *testing.T) {
+			i := newInstance(t)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":null}]}
+
+data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"error","finish_reason":"stop"}]}
+
+data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}}
+
+data: [DONE]
+
+`)
+			}))
+			defer up.Close()
+			i.put("providers.put", map[string]any{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+			i.put("models.put", model("alpha", true))
+			req, err := http.NewRequest("POST", i.server.URL+"/v1/"+path, strings.NewReader(fmt.Sprintf(`{"model":"auto","stream":true,"max_tokens":100,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("a", 5000))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer inference-secret")
+			req.Header.Set("Content-Type", "application/json")
+			if path == "messages" {
+				req.Header.Set("anthropic-version", "2023-06-01")
+			}
+			res, err := i.server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte("OK")) {
+				t.Fatalf("response %d %.200s", res.StatusCode, body)
+			}
+			i.server.Close()
+			i.close()
+			i.start()
+			records := i.call("records.list", map[string]any{}, 0, "")
+			var listed struct{ Records []routing.Record }
+			if !records.OK || json.Unmarshal(records.Data, &listed) != nil || len(listed.Records) != 1 || len(listed.Records[0].Attempts) != 1 || listed.Records[0].Attempts[0].ContextUsage == nil || listed.Records[0].Attempts[0].ContextUsage.Actual != 0 {
+				t.Fatalf("expected actual=0 in record: %.400s", records.Data)
+			}
+			result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+			var data struct{ Queries int }
+			if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != 0 {
+				t.Fatalf("queries=%d want=0", data.Queries)
+			}
+		})
+	}
+}

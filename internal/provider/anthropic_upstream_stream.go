@@ -191,7 +191,9 @@ func (s *anthropicUpstreamStream) finish() (routing.Event, error) {
 	}
 	out := routing.Event{ID: s.id, Choices: []routing.Choice{{Index: 0, Delta: &routing.Delta{}, FinishReason: &finish}}}
 	if state.body.Usage != nil {
-		out.Usage, e = state.body.Usage.normalized()
+		u := *state.body.Usage
+		u.conflict = u.conflict || state.usageConflict
+		out.Usage, e = u.normalized()
 	}
 	return out, e
 }

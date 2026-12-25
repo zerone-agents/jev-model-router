@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 )
 
 func RejectDuplicateKeys(raw []byte) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
 	var visit func() error
 	visit = func() error {
 		token, err := d.Token()
@@ -59,5 +61,11 @@ func RejectDuplicateKeys(raw []byte) error {
 		_, err = d.Token()
 		return err
 	}
-	return visit()
+	if err := visit(); err != nil {
+		return err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return fmt.Errorf("trailing JSON token")
+	}
+	return nil
 }

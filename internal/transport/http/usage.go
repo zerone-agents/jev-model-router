@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"github.com/zerone-agents/jev-model-router/internal/provider"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
@@ -35,6 +36,10 @@ func (c *usageCounter) chat(u *routing.Usage) {
 	}
 }
 func (c *usageCounter) messages(body []byte) {
+	if jsoncheck.RejectDuplicateKeys(body) != nil {
+		c.add(-1)
+		return
+	}
 	var doc struct {
 		Message struct{ Usage map[string]json.RawMessage }
 		Usage   map[string]json.RawMessage

@@ -52,6 +52,40 @@ func TestAnthropicUpstreamUsage(t *testing.T) {
 		t.Fatalf("missing usage: %+v %v", out.Usage, e)
 	}
 }
+
+func TestAnthropicUpstreamDuplicateUsageKeysUnverified(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "duplicate_input_tokens",
+			body: `{"id":"m","type":"message","role":"assistant","model":"upstream","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":9999,"input_tokens":1111,"output_tokens":1,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}`,
+		},
+		{
+			name: "case_folded_input_tokens",
+			body: `{"id":"m","type":"message","role":"assistant","model":"upstream","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"Input_Tokens":9999,"input_tokens":1111,"output_tokens":1,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}`,
+		},
+		{
+			name: "duplicate_top_level_usage",
+			body: `{"id":"m","type":"message","role":"assistant","model":"upstream","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":9999,"output_tokens":1},"usage":{"input_tokens":1111,"output_tokens":1,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}`,
+		},
+		{
+			name: "duplicate_nested_cache_creation",
+			body: `{"id":"m","type":"message","role":"assistant","model":"upstream","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1111,"output_tokens":1,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":9999,"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := nativeJSON(t, tc.body)
+			if err != nil {
+				t.Fatalf("normal response passthrough failed: %v", err)
+			}
+			if out.Usage == nil || out.Usage.InputTokens != 4111 || !out.Usage.Unverified {
+				t.Fatalf("usage=%+v want InputTokens=4111 Unverified=true", out.Usage)
+			}
+		})
+	}
+}
 func TestAnthropicUpstreamSafeErrors(t *testing.T) {
 	for _, tc := range []struct{ status, want int }{{400, 400}, {401, 401}, {402, 402}, {403, 403}, {409, 409}, {404, 404}, {413, 413}, {422, 422}, {429, 429}, {529, 529}, {418, 418}, {503, 503}} {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {

@@ -179,3 +179,85 @@ func TestResetRetainsIncompleteQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestResetReordersParentByRemainingEvidenceTimeForExpiry(t *testing.T) {
+	b := NewBook(256000, Base)
+	t0 := time.Unix(1800000000, 0)
+	textLeaf := Scope{Profile: "text", Bucket: "long"}
+	toolsLeaf := Scope{Profile: "tools", Bucket: "long"}
+
+	// A uses text at 0h, B uses tools at 1h, A switches to tools at 24h.
+	b.Add(t0, Observation{Query: "A", Turn: "t1", Leaf: textLeaf, Measurement: Measurement{Input: 100000, Actual: 110000, Reserve: 4000}})
+	b.Add(t0.Add(time.Hour), Observation{Query: "B", Turn: "t1", Leaf: toolsLeaf, Measurement: Measurement{Input: 100000, Actual: 120000, Reserve: 4000}})
+	b.Add(t0.Add(24*time.Hour), Observation{Query: "A", Turn: "t2", Leaf: toolsLeaf, Measurement: Measurement{Input: 100000, Actual: 130000, Reserve: 4000}})
+
+	b.Reset(Scope{Profile: "text"})
+
+	checkAt := t0.Add(Lifetime + 2*time.Hour)
+	if !b.Expired(checkAt) {
+		t.Fatal("Expired() missed expired model-level query B")
+	}
+	b.Expire(checkAt)
+	if got := b.Ratios(Scope{}); len(got) != 1 {
+		t.Fatalf("model-level votes=%d (%v), want 1 (only A remaining)", len(got), got)
+	}
+	if _, ok := b.Nodes[Scope{}.Key()].Queries["A"]; !ok {
+		t.Fatal("expected query A to remain at model level")
+	}
+	if _, ok := b.Nodes[Scope{}.Key()].Queries["B"]; ok {
+		t.Fatal("expected query B to be expired at model level")
+	}
+	// Query A expires at 24h + Lifetime.
+	if b.Expired(t0.Add(Lifetime + 23*time.Hour)) {
+		t.Fatal("query A expired too early")
+	}
+	if !b.Expired(t0.Add(Lifetime + 24*time.Hour)) {
+		t.Fatal("expected query A to expire at 24h + Lifetime")
+	}
+	b.Expire(t0.Add(Lifetime + 24*time.Hour))
+	if got := b.Ratios(Scope{}); len(got) != 0 {
+		t.Fatalf("expected 0 votes after A expires, got %v", got)
+	}
+}
+
+func TestExpireAndExpiredScanNonHeadOutOfOrderQueries(t *testing.T) {
+	t0 := time.Unix(1800000000, 0)
+	b := NewBook(256000, Base)
+	// Simulate a persisted/clock-skewed node where head is newer than a later entry.
+	b.Nodes[Scope{}.Key()] = &Node{
+		Order: []string{"newer", "older"},
+		Queries: map[string]*Query{
+			"newer": {First: 1, Created: t0.Add(24 * time.Hour), Turns: map[string]Measurement{"t": {Input: 100000, Actual: 120000}}, Ratios: []float64{1.2}, P95: 1.2},
+			"older": {First: 2, Created: t0.Add(time.Hour), Turns: map[string]Measurement{"t": {Input: 100000, Actual: 110000}}, Ratios: []float64{1.1}, P95: 1.1},
+		},
+		Count: 2,
+	}
+	checkAt := t0.Add(Lifetime + 2*time.Hour)
+	if !b.Expired(checkAt) {
+		t.Fatal("Expired() failed to detect non-head expired entry")
+	}
+	b.Expire(checkAt)
+	if got := b.Ratios(Scope{}); len(got) != 1 || got[0] != 1.2 {
+		t.Fatalf("got %v want [1.2]", got)
+	}
+	if b.Expired(checkAt) {
+		t.Fatal("Expired() still true after cleanup")
+	}
+}
+
+func TestResetMultiLeafQueryKeepsEarliestSurvivingTime(t *testing.T) {
+	t0 := time.Unix(1800000000, 0)
+	b := NewBook(256000, Base)
+	b.Add(t0, Observation{Query: "A", Turn: "t0", Leaf: Scope{Profile: "text", Bucket: "long"}, Measurement: Measurement{Input: 100000, Actual: 110000, Reserve: 4000}})
+	b.Add(t0.Add(2*time.Hour), Observation{Query: "A", Turn: "t1", Leaf: Scope{Profile: "tools", Bucket: "short"}, Measurement: Measurement{Input: 4000, Actual: 4400, Reserve: 1000}})
+	b.Add(t0.Add(24*time.Hour), Observation{Query: "A", Turn: "t2", Leaf: Scope{Profile: "tools", Bucket: "long"}, Measurement: Measurement{Input: 100000, Actual: 130000, Reserve: 4000}})
+
+	b.Reset(Scope{Profile: "text"})
+	if got := b.Nodes[Scope{}.Key()].Queries["A"].Created; !got.Equal(t0.Add(2 * time.Hour)) {
+		t.Fatalf("model-level Created=%v want %v", got, t0.Add(2*time.Hour))
+	}
+	b.Expire(t0.Add(Lifetime + 3*time.Hour))
+	if got := b.Ratios(Scope{}); len(got) != 0 {
+		t.Fatalf("expected model-level query A to expire at 2h+Lifetime, got %v", got)
+	}
+}

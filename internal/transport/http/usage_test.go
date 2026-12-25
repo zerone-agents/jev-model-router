@@ -58,3 +58,23 @@ func TestCacheCreationAcrossFrames(t *testing.T) {
 		t.Fatal("conflicting partitions")
 	}
 }
+
+func TestMessagesUsageRejectsDuplicateKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"dup_input_tokens", `{"usage":{"input_tokens":9999,"input_tokens":1111,"output_tokens":1}}`},
+		{"case_folded_usage", `{"Usage":{"input_tokens":9999,"output_tokens":1},"usage":{"input_tokens":1111,"output_tokens":1}}`},
+		{"case_folded_input_tokens", `{"usage":{"Input_Tokens":9999,"input_tokens":1111,"output_tokens":1}}`},
+		{"dup_nested_cache_creation", `{"usage":{"input_tokens":1111,"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":9999,"ephemeral_5m_input_tokens":3000}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var u usageCounter
+			u.messages([]byte(tc.raw))
+			if !u.invalid || u.input != 0 {
+				t.Fatalf("invalid=%v input=%d want invalid=true input=0", u.invalid, u.input)
+			}
+		})
+	}
+}
