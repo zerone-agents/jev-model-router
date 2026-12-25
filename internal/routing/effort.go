@@ -70,10 +70,36 @@ func ValidateAutoEffortControls(r Request) error {
 		Enable *bool `json:"enable_thinking"`
 	}
 	_ = json.Unmarshal(r.Options["chat_template_kwargs"], &knobs)
-	if r.AutoEffortBlocked || r.Options["reasoning_effort"] != nil || (knobs.Enable != nil && !*knobs.Enable) {
+	if r.AutoEffortBlocked || ExplicitEffort(r) == "none" || (knobs.Enable != nil && !*knobs.Enable) {
 		return Fail("invalid_request", "Auto selects reasoning effort; use an explicit model for manual effort, disabled thinking or a fixed thinking budget")
 	}
 	return nil
+}
+
+// CapAutoEffort bounds the automatic choice by a caller's positive effort
+// preference (such as Pi's default thinking level) without forcing an exact value.
+func CapAutoEffort(allowed []string, target, ceiling string) (string, error) {
+	if ceiling != "" && (effortRank(target) < 0 || effortRank(target) > effortRank(ceiling)) {
+		target = ceiling
+	}
+	return ResolveAutoEffort(allowed, target)
+}
+
+// RequestWithoutEffort removes a caller ceiling from the decision-model copy so
+// the decider sees a task request rather than a manual effort instruction.
+func RequestWithoutEffort(r Request) Request {
+	if r.Options["reasoning_effort"] == nil {
+		return r
+	}
+	options := make(map[string]json.RawMessage, len(r.Options)-1)
+	for k, v := range r.Options {
+		if k != "reasoning_effort" {
+			options[k] = v
+		}
+	}
+	r.Options = options
+	r.raw = nil
+	return r
 }
 func ExplicitEffort(r Request) string {
 	var effort string

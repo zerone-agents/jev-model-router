@@ -20,7 +20,8 @@ func TestReasoningNeedsNoCapabilityDeclaration(t *testing.T) {
 				}
 				p := Planner{}
 				plan, err := p.Plan(context.Background(), s, r)
-				if model == "auto" && fields != `"chat_template_kwargs":{"enable_thinking":true}` {
+				manualAuto := strings.Contains(fields, `"enable_thinking":false`) || strings.Contains(fields, `"reasoning_effort":"none"`)
+				if model == "auto" && manualAuto {
 					if err == nil {
 						t.Fatal("Auto accepted manual controls")
 					}

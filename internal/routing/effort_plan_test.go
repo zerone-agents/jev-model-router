@@ -47,7 +47,7 @@ func TestEffortPlanning(t *testing.T) {
 	}
 }
 func TestAutoRejectsCallerControls(t *testing.T) {
-	for _, options := range []map[string]json.RawMessage{{"reasoning_effort": json.RawMessage(`"max"`)}, {"chat_template_kwargs": json.RawMessage(`{"enable_thinking":false}`)}} {
+	for _, options := range []map[string]json.RawMessage{{"reasoning_effort": json.RawMessage(`"none"`)}, {"chat_template_kwargs": json.RawMessage(`{"enable_thinking":false}`)}} {
 		s, r := planFixture()
 		s.Models = s.Models[:1]
 		for _, level := range []string{"low", "high"} {

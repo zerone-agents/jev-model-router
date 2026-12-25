@@ -100,7 +100,7 @@ func TestAutoEffortAgentWire(t *testing.T) {
 					if decisions.Load() != 2 || generations.Load() != 1 {
 						t.Fatalf("decisions=%d generation=%d", decisions.Load(), generations.Load())
 					}
-					for _, controls := range []string{`,"reasoning_effort":"high"`, `,"reasoning_effort":"none"`, `,"chat_template_kwargs":{"enable_thinking":false}`} {
+					for _, controls := range []string{`,"reasoning_effort":"none"`, `,"chat_template_kwargs":{"enable_thinking":false}`} {
 						conflict := strings.TrimSuffix(body, "}") + controls + "}"
 						if native {
 							continue
