@@ -83,3 +83,43 @@ func TestManualChangeRechecksRelaxation(t *testing.T) {
 		t.Fatal("new relaxation retained")
 	}
 }
+
+func TestPinnedAdmissionEpochAndEmergency(t *testing.T) {
+	for _, order := range []string{"before", "during", "after"} {
+		t.Run(order, func(t *testing.T) {
+			now := time.Now()
+			k := Key{Model: "a"}
+			leaf := Leaf(220000, true, nil)
+			b := NewBook(256000, 13000)
+			b.Leaves[leaf.Key()] = &Destination{Leaf: leaf, Winner: Policy{Generation: 1, Level: 3, Deadline: now.Add(time.Hour), Factor: 10500, Reference: Reference{Manual: 13000, Incumbent: 13000}}}
+			r := NewRuntime(true, map[Key]*Book{k: b}, true)
+			pinned := r.View()
+			r.Publish(&Snapshot{Epoch: 2, Data: pinned.Data}, now)
+			if r.Lookup(pinned, k, leaf, now).Generation != 1 {
+				t.Error("unrelated edit unpinned the request")
+			}
+			f := Feedback{Key: k, Epoch: 1, Limit: b.Limit, Observation: Observation{Leaf: leaf, Generation: 1, Measurement: Measurement{Input: 220000, Reserve: 8000, Overflow: true}}}
+			f.Pin(pinned)
+			newer := b.Clone()
+			newer.Leaves[leaf.Key()].Winner = Policy{Generation: 2, Level: 3, Deadline: now.Add(time.Hour), Factor: 14000}
+			next := &Snapshot{Epoch: 2, Data: map[Key]*Book{k: newer}}
+			if order == "before" {
+				r.Submit(f)
+			}
+			r.ApplyFences(next)
+			if order == "during" {
+				r.Submit(f)
+			}
+			r.Publish(next, now)
+			if order == "after" {
+				r.Submit(f)
+			}
+			if r.Lookup(pinned, k, leaf, now).Generation != 0 || r.Lookup(next, k, leaf, now).Generation != 2 {
+				t.Fatal("overflow did not revoke G1 alone")
+			}
+			if len(r.Drain()) != 0 {
+				t.Fatal("stale feedback trained")
+			}
+		})
+	}
+}

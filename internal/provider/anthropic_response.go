@@ -67,6 +67,9 @@ func (g *bifrostGenerator) completeMessages(ctx context.Context, t routing.Targe
 			}
 		}
 	}
+	if p.evidence != nil {
+		p.evidence.observe(out.ExtraFields.RawResponse)
+	}
 	usage, err := reportedMessagesUsage(out.ExtraFields.RawResponse)
 	if err != nil {
 		return nil, err

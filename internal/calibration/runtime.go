@@ -14,11 +14,29 @@ type Key struct {
 	Binding string `json:"binding"`
 }
 type Feedback struct {
+	relaxed       *atomic.Uint64
 	Key           Key
 	Epoch         uint64
 	Manual, Limit int64
 	Observation
 }
+
+// Pin captures the relaxation decision while the actual attempt's policy
+// is available. The queued observation never retains the snapshot.
+func (f *Feedback) Pin(snapshot *Snapshot) {
+	if snapshot == nil || f.Generation == 0 || !f.Overflow || f.Explicit || f.Fallback {
+		return
+	}
+	b := snapshot.Data[f.Key]
+	if b == nil {
+		return
+	}
+	p := b.Active(f.Leaf)
+	if p.Generation == f.Generation && p.Reference.NewAdmission(f.Input, f.Reserve, f.Limit, p.Factor) {
+		f.relaxed = b.Leaves[f.Leaf.Key()].guard
+	}
+}
+
 type Snapshot struct {
 	Epoch uint64
 	Data  map[Key]*Book
@@ -27,6 +45,7 @@ type fence struct {
 	Key
 	Leaf       Scope
 	Generation uint64
+	guard      *atomic.Uint64
 }
 type Runtime struct {
 	Enabled  bool
@@ -45,6 +64,13 @@ func NewRuntime(enabled bool, data map[Key]*Book, restored bool) *Runtime {
 
 func Restore(enabled bool, data map[Key]*Book, restored bool, epoch uint64) *Runtime {
 	r := &Runtime{Enabled: enabled, queue: make(chan Feedback, 1024)}
+	for _, b := range data {
+		for _, d := range b.Leaves {
+			if d.guard == nil {
+				d.guard = new(atomic.Uint64)
+			}
+		}
+	}
 	r.current.Store(&Snapshot{Epoch: epoch, Data: data})
 	r.restored.Store(restored)
 	return r
@@ -72,7 +98,7 @@ func (r *Runtime) Status() map[string]any {
 	return out
 }
 func (r *Runtime) Lookup(snapshot *Snapshot, k Key, s Scope, now time.Time) Policy {
-	if r == nil || !r.Enabled || snapshot == nil || !s.Valid() || r.View().Epoch != snapshot.Epoch {
+	if r == nil || !r.Enabled || snapshot == nil || !s.Valid() {
 		return Policy{}
 	}
 	b := snapshot.Data[k]
@@ -86,14 +112,15 @@ func (r *Runtime) Lookup(snapshot *Snapshot, k Key, s Scope, now time.Time) Poli
 	// Normal replacements do not revoke the request's pinned policy.
 	// A suspension invalidates that generation even after a later recovery.
 	current := r.View()
-	if current.Epoch != snapshot.Epoch || current.Data[k] == nil {
+	if current.Data[k] == nil {
 		return Policy{}
 	}
 	live := current.Data[k].Leaves[s.Key()]
-	if live == nil || live.Winner.Generation == 0 || live.RevokedThrough >= p.Generation {
+	if live == nil || live.Winner.Generation == 0 || live.RevokedThrough >= p.Generation ||
+		live.guard != b.Leaves[s.Key()].guard || live.guard != nil && live.guard.Load() >= p.Generation {
 		return Policy{}
 	}
-	if _, blocked := r.fences.Load(fence{k, s, p.Generation}); blocked {
+	if _, blocked := r.fences.Load(fence{k, s, p.Generation, live.guard}); blocked {
 		return Policy{}
 	}
 	return p
@@ -104,11 +131,20 @@ func (r *Runtime) Submit(f Feedback) {
 		return
 	}
 	if f.Overflow && !f.Fallback && !f.Explicit {
-		if b := view.Data[f.Key]; b != nil {
-			p := b.Active(f.Leaf)
-			if p.Generation != 0 && p.Generation == f.Generation && p.Reference.NewAdmission(f.Input, f.Reserve, f.Limit, p.Factor) {
-				r.fences.Store(fence{f.Key, f.Leaf, p.Generation}, true)
+		// An overflow can race a normal publication. Keep the withdrawal on
+		// the old snapshot's guard even when the durable winner is already newer.
+		if f.relaxed == nil {
+			f.Pin(view)
+		}
+		if g := f.relaxed; g != nil {
+			for old := g.Load(); old < f.Generation; old = g.Load() {
+				if g.CompareAndSwap(old, f.Generation) {
+					break
+				}
 			}
+		}
+		if b := view.Data[f.Key]; f.relaxed != nil && b != nil && b.Active(f.Leaf).Generation == f.Generation && b.Leaves[f.Leaf.Key()].guard == f.relaxed {
+			r.fences.Store(fence{f.Key, f.Leaf, f.Generation, f.relaxed}, true)
 		}
 	}
 	if view.Epoch != f.Epoch {
@@ -138,7 +174,7 @@ func (r *Runtime) FencePending() bool {
 func (r *Runtime) ApplyFences(next *Snapshot) {
 	r.fences.Range(func(key, _ any) bool {
 		f := key.(fence)
-		if b := next.Data[f.Key]; b != nil && b.Active(f.Leaf).Generation == f.Generation {
+		if b := next.Data[f.Key]; b != nil && b.Active(f.Leaf).Generation == f.Generation && b.Leaves[f.Leaf.Key()].guard == f.guard {
 			copyBook := b.Clone()
 			copyBook.Leaves[f.Leaf.Key()].suspend()
 			next.Data[f.Key] = copyBook
@@ -153,7 +189,7 @@ func (r *Runtime) Publish(next *Snapshot, now time.Time) {
 	r.failed.Store(false)
 	r.fences.Range(func(key, _ any) bool {
 		f := key.(fence)
-		if b := next.Data[f.Key]; b == nil || b.Active(f.Leaf).Generation != f.Generation {
+		if b := next.Data[f.Key]; b == nil || b.Active(f.Leaf).Generation != f.Generation || b.Leaves[f.Leaf.Key()].guard != f.guard {
 			r.fences.Delete(key)
 		}
 		return true
@@ -172,6 +208,7 @@ func (b *Book) Reset(scope Scope) {
 	// leaves' measured Turns, and reconstruct parents without cleared data.
 	for _, d := range b.Leaves {
 		if d.Winner.Level < 3 && (d.Winner.Level == 1 || scope.Profile == "" || scope.Profile == d.Leaf.Profile) {
+			d.guard = new(atomic.Uint64)
 			d.Winner = Policy{}
 			d.Recent = nil
 		}
@@ -195,6 +232,7 @@ func (b *Book) Revalidate(limit, manual int64) {
 		// Keep a validated winner unless it would newly relax the manual boundary.
 		d.Pairs = [3]Pair{}
 		if b.Limit != limit || (manual > b.Manual && manual > d.Winner.Factor) {
+			d.guard = new(atomic.Uint64)
 			d.Winner = Policy{}
 			d.Recent = nil
 		}

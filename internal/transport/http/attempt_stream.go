@@ -21,6 +21,9 @@ func (s *diagnosticChat) Next(ctx context.Context) (routing.Event, error) {
 	for _, c := range e.Choices {
 		if c.FinishReason != nil {
 			s.terminal = true
+			if !validChatFinish(*c.FinishReason) {
+				s.usage.add(-1)
+			}
 		}
 	}
 	if err == io.EOF && !s.terminal {

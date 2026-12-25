@@ -10,6 +10,7 @@ import (
 // Repeated cumulative reports count once. A malformed or conflicting report
 // permanently invalidates this attempt's evidence without changing its response.
 type usageCounter struct {
+	parts   [3]*int64
 	input   int64
 	invalid bool
 }
@@ -40,35 +41,49 @@ func (c *usageCounter) messages(body []byte) {
 		c.add(-1)
 		return
 	}
+	if c.invalid {
+		return
+	}
 	for _, u := range []map[string]json.RawMessage{doc.Message.Usage, doc.Usage} {
-		if u["input_tokens"] == nil {
+		for i, k := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+			if raw, ok := u[k]; ok {
+				var n *int64
+				if json.Unmarshal(raw, &n) != nil || n == nil || *n < 0 || c.parts[i] != nil && *c.parts[i] != *n {
+					c.add(-1)
+					return
+				}
+				c.parts[i] = n
+			}
+		}
+	}
+	if c.parts[0] == nil {
+		return
+	}
+	var total int64
+	for _, part := range c.parts {
+		if part == nil {
 			continue
 		}
-		var total int64
-		for _, k := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
-			b := u[k]
-			if b == nil {
-				continue
-			}
-			var n int64
-			if string(b) == "null" || json.Unmarshal(b, &n) != nil || n < 0 || n > math.MaxInt64-total {
-				c.add(-1)
-				return
-			}
-			total += n
+		if *part > math.MaxInt64-total {
+			c.add(-1)
+			return
 		}
-		c.add(total)
+		total += *part
 	}
+	c.input = total
+}
+
+func validChatFinish(reason string) bool {
+	switch reason {
+	case "stop", "length", "tool_calls", "function_call":
+		return true
+	}
+	return false
 }
 
 func completedChat(choices []routing.Choice) bool {
 	for _, c := range choices {
-		if c.FinishReason == nil || c.Message == nil {
-			return false
-		}
-		switch *c.FinishReason {
-		case "stop", "length", "tool_calls", "function_call":
-		default:
+		if c.FinishReason == nil || c.Message == nil || !validChatFinish(*c.FinishReason) {
 			return false
 		}
 	}

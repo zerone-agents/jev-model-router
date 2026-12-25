@@ -103,5 +103,6 @@ func (p Plan) UsageFeedback(snapshot *cal.Snapshot, query, turn string, actual i
 		Query: query, Turn: turn, Leaf: leaf, Generation: u.Generation, Explicit: u.FeedbackOnly, Fallback: forced,
 		Measurement: cal.Measurement{Input: e.InputTokens, Actual: actual, Reserve: e.OutputReserve, ExplicitReserve: e.ExplicitReserve, Overflow: overflow},
 	}}
+	f.Pin(snapshot)
 	return u, f
 }

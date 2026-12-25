@@ -317,3 +317,76 @@ func TestCalibrationRejectsBadChatEvidence(t *testing.T) {
 		t.Fatal("invalid samples", detail.Queries, res.Error)
 	}
 }
+
+func TestConvertedUsageAndChatFinishEvidence(t *testing.T) {
+	const good = `{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}`
+	const bad = `{"prompt_tokens":1111,"completion_tokens":123,"total_tokens":1112}`
+	const changed = `{"prompt_tokens":2222,"completion_tokens":1,"total_tokens":2223}`
+	for _, tc := range []struct {
+		name, path, reason, first, tail string
+		want                            int
+	}{
+		{"messages-json-invalid", "messages", "", "", bad, 0},
+		{"messages-json-valid", "messages", "", "", good, 1},
+		{"messages-sse-invalid", "messages", "stop", "", bad, 0},
+		{"messages-sse-conflict", "messages", "stop", good, changed, 0},
+		{"messages-sse-valid", "messages", "stop", "", good, 1},
+		{"chat-sse-error", "chat/completions", "error", "", good, 0},
+		{"chat-sse-incomplete", "chat/completions", "incomplete", "", good, 0},
+		{"chat-sse-empty", "chat/completions", "", "null", good, 0},
+		{"chat-sse-valid", "chat/completions", "stop", "", good, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := newInstance(t)
+			stream := strings.Contains(tc.name, "sse")
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if !stream {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"id":"c","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":%s}`, tc.tail)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				first := tc.first
+				if first == "" {
+					first = "null"
+				}
+				fmt.Fprintf(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":%q}],"usage":%s}
+
+data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[],"usage":%s}
+
+data: [DONE]
+
+`, tc.reason, first, tc.tail)
+			}))
+			defer up.Close()
+			i.put("providers.put", map[string]any{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+			i.put("models.put", model("alpha", true))
+			req, err := http.NewRequest("POST", i.server.URL+"/v1/"+tc.path, strings.NewReader(fmt.Sprintf(`{"model":"auto","stream":%t,"max_tokens":100,"messages":[{"role":"user","content":%q}]}`, stream, strings.Repeat("a", 5000))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer inference-secret")
+			req.Header.Set("Content-Type", "application/json")
+			if tc.path == "messages" {
+				req.Header.Set("anthropic-version", "2023-06-01")
+			}
+			res, err := i.server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte("OK")) {
+				t.Fatalf("response %d %.200s", res.StatusCode, body)
+			}
+			i.server.Close()
+			i.close()
+			i.start()
+			result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+			var data struct{ Queries int }
+			if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != tc.want {
+				t.Fatalf("queries=%d want=%d", data.Queries, tc.want)
+			}
+		})
+	}
+}

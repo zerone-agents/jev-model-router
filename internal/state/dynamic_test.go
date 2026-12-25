@@ -205,3 +205,62 @@ func TestIncompleteRestoreCannotAcknowledgeReset(t *testing.T) {
 		t.Fatal("reset lost after restart")
 	}
 }
+
+func TestPromptEditKeepsPinnedCandidates(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	cfg, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := routing.Provider{ID: "p", BaseURL: "https://example.com/v1", SecretRef: "env:KEY"}
+	a := routing.Model{ID: "a", ProviderID: "p", UpstreamName: "a", Description: "text", Location: "cloud", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 256000}}
+	b := a
+	b.ID, b.UpstreamName, b.Capabilities.ContextLimit = "b", "b", 1000000
+	cfg.Models = []routing.Model{a, b}
+	cfg.Providers = []routing.Provider{p}
+	key := routing.CalibrationKey(routing.Target{Model: a, Provider: p}, routing.ContextEstimatorVersion)
+	leaf := cal.Leaf(220000, true, nil)
+	book := cal.NewBook(256000, cal.Base)
+	book.Leaves[leaf.Key()] = &cal.Destination{Leaf: leaf, Winner: cal.Policy{Generation: 1, Level: 3, Deadline: time.Now().Add(time.Hour), Factor: 12000, Reference: cal.Reference{Manual: cal.Base, Incumbent: cal.Base}}}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = save(ctx, tx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = persistBook(ctx, tx, key, book, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	r := s.StartCalibration(true)
+	defer s.StopCalibration()
+	pinned := r.View()
+	planner := routing.Planner{Calibration: r}
+	check := func() {
+		t.Helper()
+		req := routing.Request{Model: "auto", Messages: []routing.Message{{Role: "user", Content: []byte(`"hi"`)}}}
+		plan, err := planner.PlanWithOptions(ctx, cfg, req, func(routing.Target) error { return nil }, func(routing.Target) (routing.ContextEstimate, bool, error) {
+			return routing.ContextEstimate{InputTokens: 220000, OutputReserve: 8000, TotalTokens: 228000, Method: routing.ContextEstimatorVersion, CoverageKnown: true}, false, nil
+		}, routing.PlanOptions{Calibration: pinned})
+		if err != nil || len(plan.CandidateIDs) != 1 || plan.CandidateIDs[0] != "b" {
+			t.Fatal(plan.CandidateIDs, plan.CapacityChecks, err)
+		}
+	}
+	check()
+	if _, err = s.Apply(ctx, "settings", management.Call{CapabilityID: "prompt.put", Input: []byte(`{"text":"new prompt"}`), ExpectedVersion: &cfg.Version, IdempotencyKey: "edit-prompt"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if pinned.Epoch == r.View().Epoch {
+		t.Fatal("expected configuration change")
+	}
+	check()
+}

@@ -9,9 +9,29 @@ import (
 // PreparedMessages owns immutable request bytes. Projection returns a fresh
 // copy so planning and per-target checks cannot mutate another request.
 type PreparedMessages struct {
-	body    json.RawMessage
-	stops   bool
-	summary string
+	evidence *chatEvidence
+	body     json.RawMessage
+	stops    bool
+	summary  string
+}
+
+// ForAttempt isolates raw OpenAI usage checks from retries and the reusable
+// request projection. Native Messages reports its input partitions directly.
+func (p *PreparedMessages) ForAttempt(t routing.Target) *PreparedMessages {
+	if t.Provider.EffectiveProtocol() == routing.ProtocolAnthropic {
+		return p
+	}
+	copy := *p
+	copy.evidence = &chatEvidence{}
+	return &copy
+}
+
+// VerifiedInput is called after JSON completion or the final stream read.
+func (p *PreparedMessages) VerifiedInput(input int64) int64 {
+	if e := p.evidence; e != nil && (e.invalid || e.input != input) {
+		return 0
+	}
+	return input
 }
 
 func (p *PreparedMessages) Check(t routing.Target) error {

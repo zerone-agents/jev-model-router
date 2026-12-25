@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -100,6 +101,8 @@ type Drift struct {
 	Low, Severe, Overflow bool
 }
 type Destination struct {
+	// Shared only by snapshots of this leaf until reset or invalidation.
+	guard          *atomic.Uint64
 	RevokedThrough uint64
 	Leaf           Scope
 	Pairs          [3]Pair
@@ -320,7 +323,7 @@ func (b *Book) Add(now time.Time, o Observation) {
 	key := o.Leaf.Key()
 	d := b.Leaves[key]
 	if d == nil {
-		d = &Destination{Leaf: o.Leaf}
+		d = &Destination{Leaf: o.Leaf, guard: new(atomic.Uint64)}
 		b.Leaves[key] = d
 	}
 	first := b.Seq
