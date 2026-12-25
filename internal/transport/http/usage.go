@@ -1,8 +1,10 @@
 package httptransport
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
+	"strings"
 
 	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"github.com/zerone-agents/jev-model-router/internal/provider"
@@ -12,35 +14,13 @@ import (
 // Repeated cumulative reports count once. A malformed or conflicting report
 // permanently invalidates this attempt's evidence without changing its response.
 type usageCounter struct {
-	creation  provider.CacheCreation
-	parts     [3]*int64
-	input     int64
-	invalid   bool
-	seenStart bool
-	seenUsage bool
-}
-
-func isZeroMessagesStartPlaceholder(u map[string]json.RawMessage) bool {
-	rawInput, ok := u["input_tokens"]
-	if !ok || !isJSONZeroInt(rawInput) {
-		return false
-	}
-	for k, v := range u {
-		switch k {
-		case "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens":
-			if !isJSONZeroInt(v) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func isJSONZeroInt(raw json.RawMessage) bool {
-	var n *int64
-	return json.Unmarshal(raw, &n) == nil && n != nil && *n == 0
+	creation         provider.CacheCreation
+	parts            [3]*int64
+	input            int64
+	invalid          bool
+	seenStart        bool
+	seenUsage        bool
+	startPlaceholder bool
 }
 
 func (c *usageCounter) add(n int64) {
@@ -65,34 +45,84 @@ func (c *usageCounter) messages(body []byte) {
 		c.add(-1)
 		return
 	}
-	var doc struct {
-		Type    string
-		Message struct{ Usage map[string]json.RawMessage }
-		Usage   map[string]json.RawMessage
-	}
-	if json.Unmarshal(body, &doc) != nil {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(body, &env) != nil || env == nil {
 		c.add(-1)
 		return
+	}
+	for k := range env {
+		if (k != "type" && strings.EqualFold(k, "type")) ||
+			(k != "message" && strings.EqualFold(k, "message")) ||
+			(k != "usage" && strings.EqualFold(k, "usage")) {
+			c.add(-1)
+			return
+		}
+	}
+	var typ string
+	if rawType, ok := env["type"]; ok && !bytes.Equal(bytes.TrimSpace(rawType), []byte("null")) {
+		if json.Unmarshal(rawType, &typ) != nil {
+			c.add(-1)
+			return
+		}
+	}
+	var msgUsage, deltaUsage map[string]json.RawMessage
+	if rawMsg, ok := env["message"]; ok && !bytes.Equal(bytes.TrimSpace(rawMsg), []byte("null")) {
+		var msg map[string]json.RawMessage
+		if json.Unmarshal(rawMsg, &msg) != nil || msg == nil {
+			c.add(-1)
+			return
+		}
+		for k := range msg {
+			if k != "usage" && strings.EqualFold(k, "usage") {
+				c.add(-1)
+				return
+			}
+		}
+		if rawMU, ok := msg["usage"]; ok && !bytes.Equal(bytes.TrimSpace(rawMU), []byte("null")) {
+			if json.Unmarshal(rawMU, &msgUsage) != nil || msgUsage == nil {
+				c.add(-1)
+				return
+			}
+		}
+	}
+	if rawDU, ok := env["usage"]; ok && !bytes.Equal(bytes.TrimSpace(rawDU), []byte("null")) {
+		if json.Unmarshal(rawDU, &deltaUsage) != nil || deltaUsage == nil {
+			c.add(-1)
+			return
+		}
 	}
 	if c.invalid {
 		return
 	}
-	if doc.Type == "message_start" {
-		if c.seenStart || c.seenUsage || len(doc.Usage) > 0 {
+	if typ == "message_start" {
+		if c.seenStart || c.seenUsage || len(deltaUsage) > 0 {
 			c.add(-1)
 			return
 		}
 		c.seenStart = true
-		if len(doc.Message.Usage) > 0 && isZeroMessagesStartPlaceholder(doc.Message.Usage) {
-			return
+		if len(msgUsage) > 0 && provider.IsZeroAnthropicStartUsage(msgUsage) {
+			c.startPlaceholder = true
 		}
 	}
-	if len(doc.Message.Usage) > 0 || len(doc.Usage) > 0 {
+	if len(msgUsage) > 0 || len(deltaUsage) > 0 {
 		c.seenUsage = true
 	}
-	for _, u := range []map[string]json.RawMessage{doc.Message.Usage, doc.Usage} {
+	partitionKeys := [3]string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"}
+	if c.startPlaceholder && typ != "message_start" && len(deltaUsage) > 0 {
+		replaced := false
+		for i, k := range partitionKeys {
+			if _, ok := deltaUsage[k]; ok {
+				c.parts[i] = nil
+				replaced = true
+			}
+		}
+		if replaced {
+			c.startPlaceholder = false
+		}
+	}
+	for _, u := range []map[string]json.RawMessage{msgUsage, deltaUsage} {
 		c.creation.Observe(u["cache_creation"])
-		for i, k := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+		for i, k := range partitionKeys {
 			if raw, ok := u[k]; ok {
 				var n *int64
 				if json.Unmarshal(raw, &n) != nil || n == nil || *n < 0 || c.parts[i] != nil && *c.parts[i] != *n {

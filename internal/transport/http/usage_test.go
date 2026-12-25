@@ -111,6 +111,14 @@ func TestMessagesUsageBigModelZeroStart(t *testing.T) {
 				},
 				want: 931,
 			},
+			{
+				name: "100pct_cache_hit_omitted_input",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}`,
+					`{"type":"message_delta","usage":{"cache_read_input_tokens":1000,"output_tokens":19}}`,
+				},
+				want: 1000,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var u usageCounter
@@ -229,6 +237,47 @@ func TestMessagesUsageBigModelZeroStart(t *testing.T) {
 					`{"type":"message_delta","usage":{"output_tokens":5}}`,
 				},
 				wantInvalid: false,
+			},
+			{
+				name: "two_deltas_conflict_931_then_932",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"output_tokens":10}}`,
+					`{"type":"message_delta","usage":{"input_tokens":932,"output_tokens":19}}`,
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "start_unknown_field_service_tier_conflict",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0,"service_tier":"standard"}}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"output_tokens":19}}`,
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "start_zero_negative_zero_input",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":-0,"output_tokens":0}}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"output_tokens":19}}`,
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "start_zero_top_level_usage_present",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":0,"output_tokens":0}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"output_tokens":19}}`,
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "start_zero_case_folded_outer_keys",
+				frames: []string{
+					`{"TYPE":"message_start","MESSAGE":{"USAGE":{"input_tokens":0,"output_tokens":0}}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"output_tokens":19}}`,
+				},
+				wantInvalid: true,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

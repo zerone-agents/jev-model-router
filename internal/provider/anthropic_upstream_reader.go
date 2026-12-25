@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
@@ -200,6 +201,9 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 			return nativeError(502)
 		}
 		s.body = *event.Message
+		if hasNonNullTopLevelUsage(raw) {
+			s.usageConflict = true
+		}
 		if s.usageConflict && s.body.Usage != nil {
 			s.body.Usage.conflict = true
 		} else if !s.usageConflict && isZeroAnthropicStartPlaceholderRaw(raw) {
@@ -349,10 +353,19 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 				a.conflict = true
 			}
 			// BigModel emits an all-zero placeholder usage in message_start and reports
-			// the real input/cache counts in message_delta. Allow replacing that initial
-			// placeholder once, while keeping strict conflict checks for all other cases.
-			if s.startUsagePlaceholder && (b.Input != nil || b.Read != nil || b.Write != nil || len(b.Creation) > 0) {
-				a.Input, a.Read, a.Write = nil, nil, nil
+			// the real input/cache counts in message_delta. Only replace fields actually
+			// provided by the delta so omitted input_tokens (e.g. 100% cache hit or
+			// malformed cache_creation: null) never turns into nil/502.
+			if s.startUsagePlaceholder && (b.Input != nil || b.Read != nil || b.Write != nil) {
+				if b.Input != nil {
+					a.Input = nil
+				}
+				if b.Read != nil {
+					a.Read = nil
+				}
+				if b.Write != nil {
+					a.Write = nil
+				}
 				s.startUsagePlaceholder = false
 			}
 			a.creation.Observe(b.Creation)
@@ -390,16 +403,13 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 	return nil
 }
 
-func isZeroAnthropicStartPlaceholderRaw(eventRaw []byte) bool {
-	var env struct {
-		Message struct {
-			Usage map[string]json.RawMessage `json:"usage"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(eventRaw, &env) != nil || env.Message.Usage == nil {
+// IsZeroAnthropicStartUsage reports whether an Anthropic message_start usage
+// object is a strict canonical all-zero placeholder (no cache_creation, no nulls,
+// no unknown keys, and no -0/float literals).
+func IsZeroAnthropicStartUsage(u map[string]json.RawMessage) bool {
+	if u == nil {
 		return false
 	}
-	u := env.Message.Usage
 	rawInput, ok := u["input_tokens"]
 	if !ok || !isJSONZeroInt(rawInput) {
 		return false
@@ -415,6 +425,42 @@ func isZeroAnthropicStartPlaceholderRaw(eventRaw []byte) bool {
 		}
 	}
 	return true
+}
+
+func hasNonNullTopLevelUsage(eventRaw []byte) bool {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
+		return false
+	}
+	topUsage, ok := env["usage"]
+	return ok && !bytes.Equal(bytes.TrimSpace(topUsage), []byte("null"))
+}
+
+func isZeroAnthropicStartPlaceholderRaw(eventRaw []byte) bool {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
+		return false
+	}
+	if topUsage, ok := env["usage"]; ok && !bytes.Equal(bytes.TrimSpace(topUsage), []byte("null")) {
+		return false
+	}
+	msgRaw, ok := env["message"]
+	if !ok {
+		return false
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(msgRaw, &msg) != nil || msg == nil {
+		return false
+	}
+	usageRaw, ok := msg["usage"]
+	if !ok {
+		return false
+	}
+	var u map[string]json.RawMessage
+	if json.Unmarshal(usageRaw, &u) != nil || u == nil {
+		return false
+	}
+	return IsZeroAnthropicStartUsage(u)
 }
 
 func nativeReaderError(e error) error {

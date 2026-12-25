@@ -127,6 +127,14 @@ func TestChatEvidenceStepFunZeroPlaceholder(t *testing.T) {
 					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":930,"completion_tokens":2,"total_tokens":932}}`,
 				},
 			},
+			{
+				name: "finish_reason_null_mid_frame_ignored",
+				want: 930,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`,
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":930,"completion_tokens":2,"total_tokens":932}}`,
+				},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var e chatEvidence
@@ -142,9 +150,10 @@ func TestChatEvidenceStepFunZeroPlaceholder(t *testing.T) {
 
 	t.Run("negative", func(t *testing.T) {
 		for _, tc := range []struct {
-			name   string
-			want   int64
-			frames []string
+			name               string
+			want               int64
+			wantUnverifiedZero bool
+			frames             []string
 		}{
 			{
 				name: "zero_on_finish_frame",
@@ -261,11 +270,43 @@ func TestChatEvidenceStepFunZeroPlaceholder(t *testing.T) {
 				},
 			},
 			{
-				name: "only_zero_usage_never_positive",
-				want: 0,
+				name:               "only_zero_usage_never_positive",
+				wantUnverifiedZero: true,
 				frames: []string{
 					`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`,
 					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				},
+			},
+			{
+				name: "zero_placeholder_negative_zero_prompt",
+				want: 930,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"}}],"usage":{"prompt_tokens":-0,"completion_tokens":0,"total_tokens":0}}`,
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":930,"completion_tokens":2,"total_tokens":932}}`,
+				},
+			},
+			{
+				name: "zero_placeholder_float_zero_prompt",
+				want: 930,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"}}],"usage":{"prompt_tokens":0.0,"completion_tokens":0,"total_tokens":0}}`,
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":930,"completion_tokens":2,"total_tokens":932}}`,
+				},
+			},
+			{
+				name: "zero_placeholder_unknown_field",
+				want: 930,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"extra":1}}`,
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":930,"completion_tokens":2,"total_tokens":932}}`,
+				},
+			},
+			{
+				name: "zero_placeholder_case_variant_keys",
+				want: 930,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":"OK"}}],"usage":{"Prompt_Tokens":0,"completion_tokens":0,"total_tokens":0}}`,
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":930,"completion_tokens":2,"total_tokens":932}}`,
 				},
 			},
 		} {
@@ -274,7 +315,7 @@ func TestChatEvidenceStepFunZeroPlaceholder(t *testing.T) {
 				for _, f := range tc.frames {
 					e.observe(f)
 				}
-				if tc.want == 0 {
+				if tc.wantUnverifiedZero {
 					u := &routing.Usage{InputTokens: 0}
 					e.mark(u)
 					if !u.Unverified || e.verified(0) != 0 {

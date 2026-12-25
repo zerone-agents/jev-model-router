@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"math"
@@ -19,7 +20,7 @@ type chatEvidence struct {
 	invalid  bool
 }
 
-func isZeroUsagePlaceholder(raw json.RawMessage) bool {
+func isZeroChatUsagePlaceholder(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -55,8 +56,7 @@ func isZeroUsagePlaceholder(raw json.RawMessage) bool {
 }
 
 func isJSONZeroInt(raw json.RawMessage) bool {
-	var n *int64
-	return json.Unmarshal(raw, &n) == nil && n != nil && *n == 0
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("0"))
 }
 
 func (e *chatEvidence) observe(raw any) {
@@ -90,7 +90,7 @@ func (e *chatEvidence) observe(raw any) {
 	if e.invalid || len(frame.UsageRaw) == 0 || string(frame.UsageRaw) == "null" {
 		return
 	}
-	if !e.finished && !hasFinish && isZeroUsagePlaceholder(frame.UsageRaw) {
+	if !e.finished && !hasFinish && isZeroChatUsagePlaceholder(frame.UsageRaw) {
 		return
 	}
 	var u *struct {

@@ -594,57 +594,46 @@ data: [DONE]
 }
 
 func TestCalibrationSSEZeroPlaceholderRegression(t *testing.T) {
+	const (
+		stepfunSSE = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning\":\"We\",\"reasoning_content\":\"We\"}}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":1,\"total_tokens\":931,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":1}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
+			"data: [DONE]\n\n"
+		stepfunNoTrailingUsageSSE = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":1,\"total_tokens\":931}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+			"data: [DONE]\n\n"
+		bigmodelPrefixSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"alpha\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n" +
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n" +
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+		bigmodelSSE = bigmodelPrefixSSE +
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":931,\"output_tokens\":19,\"cache_read_input_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0},\"service_tier\":\"standard\"}}\n\n" +
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		bigmodelCacheHitSSE = bigmodelPrefixSSE +
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"cache_read_input_tokens\":1000,\"output_tokens\":19}}\n\n" +
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		bigmodelNullCreationSSE = bigmodelPrefixSSE +
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":19,\"cache_creation\":null}}\n\n" +
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	)
 	for _, tc := range []struct {
-		name      string
-		path      string
-		anthropic bool
-		body      string
-		wantInput int64
+		name        string
+		path        string
+		anthropic   bool
+		body        string
+		wantInput   int64
+		wantQueries int
 	}{
-		{
-			name: "stepfun-chat-sse",
-			path: "chat/completions",
-			body: "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning\":\"We\",\"reasoning_content\":\"We\"}}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":1,\"total_tokens\":931,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":1}}}\n\n" +
-				"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n" +
-				"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
-				"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
-				"data: [DONE]\n\n",
-			wantInput: 930,
-		},
-		{
-			name: "stepfun-messages-sse",
-			path: "messages",
-			body: "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning\":\"We\",\"reasoning_content\":\"We\"}}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":1,\"total_tokens\":931,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":1}}}\n\n" +
-				"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n" +
-				"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
-				"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
-				"data: [DONE]\n\n",
-			wantInput: 930,
-		},
-		{
-			name:      "bigmodel-chat-sse",
-			path:      "chat/completions",
-			anthropic: true,
-			body: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"alpha\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n" +
-				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
-				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n" +
-				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":931,\"output_tokens\":19,\"cache_read_input_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0},\"service_tier\":\"standard\"}}\n\n" +
-				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-			wantInput: 931,
-		},
-		{
-			name:      "bigmodel-messages-sse",
-			path:      "messages",
-			anthropic: true,
-			body: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"alpha\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n" +
-				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
-				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n" +
-				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":931,\"output_tokens\":19,\"cache_read_input_tokens\":0,\"server_tool_use\":{\"web_search_requests\":0},\"service_tier\":\"standard\"}}\n\n" +
-				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-			wantInput: 931,
-		},
+		{name: "stepfun-chat-sse", path: "chat/completions", body: stepfunSSE, wantInput: 930, wantQueries: 1},
+		{name: "stepfun-messages-sse", path: "messages", body: stepfunSSE, wantInput: 930, wantQueries: 1},
+		{name: "stepfun-messages-sse-zero-mid-no-trailing-usage", path: "messages", body: stepfunNoTrailingUsageSSE, wantInput: 930, wantQueries: 1},
+		{name: "bigmodel-chat-sse", path: "chat/completions", anthropic: true, body: bigmodelSSE, wantInput: 931, wantQueries: 1},
+		{name: "bigmodel-messages-sse", path: "messages", anthropic: true, body: bigmodelSSE, wantInput: 931, wantQueries: 1},
+		{name: "bigmodel-chat-sse-100pct-cache-hit", path: "chat/completions", anthropic: true, body: bigmodelCacheHitSSE, wantInput: 1000, wantQueries: 1},
+		{name: "bigmodel-messages-sse-100pct-cache-hit", path: "messages", anthropic: true, body: bigmodelCacheHitSSE, wantInput: 1000, wantQueries: 1},
+		{name: "bigmodel-chat-sse-cache-creation-null", path: "chat/completions", anthropic: true, body: bigmodelNullCreationSSE, wantInput: 0, wantQueries: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := newInstance(t)
@@ -687,8 +676,8 @@ func TestCalibrationSSEZeroPlaceholderRegression(t *testing.T) {
 			}
 			result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
 			var data struct{ Queries int }
-			if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != 1 {
-				t.Fatalf("queries=%d want=1", data.Queries)
+			if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != tc.wantQueries {
+				t.Fatalf("queries=%d want=%d", data.Queries, tc.wantQueries)
 			}
 		})
 	}

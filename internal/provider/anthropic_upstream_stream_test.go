@@ -356,6 +356,24 @@ func TestNativeBigModelZeroStartUsage(t *testing.T) {
 				input:  931,
 				output: 7,
 			},
+			{
+				name: "100pct_cache_hit_omitted_input",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"cache_read_input_tokens":1000,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  1000,
+				output: 19,
+			},
+			{
+				name: "cache_read_zero_omitted_input",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"cache_read_input_tokens":0,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  0,
+				output: 19,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				events, err := collectNative(t, tc.body)
@@ -372,9 +390,10 @@ func TestNativeBigModelZeroStartUsage(t *testing.T) {
 
 	t.Run("negative", func(t *testing.T) {
 		for _, tc := range []struct {
-			name    string
-			body    string
-			wantErr bool
+			name     string
+			body     string
+			wantErr  bool
+			wantZero bool
 		}{
 			{
 				name: "start_100pct_cache_hit_conflict",
@@ -442,6 +461,43 @@ func TestNativeBigModelZeroStartUsage(t *testing.T) {
 					nativeText() +
 					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}`) +
 					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				wantZero: true,
+			},
+			{
+				name: "cache_creation_null_keeps_200_unverified",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":19,"cache_creation":null}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "cache_creation_empty_keeps_200_unverified",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":19,"cache_creation":{}}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "two_deltas_conflict_931_then_932",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":931,"output_tokens":10}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":932,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_unknown_field_service_tier_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0,"service_tier":"standard"}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_zero_top_level_usage_present",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":0,"output_tokens":0}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -456,7 +512,7 @@ func TestNativeBigModelZeroStartUsage(t *testing.T) {
 					t.Fatalf("unexpected stream error: %v", err)
 				}
 				u := events[len(events)-1].Usage
-				if tc.name == "only_zero_input_in_entire_stream" {
+				if tc.wantZero {
 					if u == nil || u.InputTokens != 0 {
 						t.Fatalf("expected InputTokens=0, got %+v", u)
 					}
