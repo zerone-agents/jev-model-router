@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	cal "github.com/zerone-agents/jev-model-router/internal/calibration"
 	"github.com/zerone-agents/jev-model-router/internal/reuse"
 )
 
@@ -12,6 +13,7 @@ type RetryContext struct {
 	UpstreamCode   string `json:"upstream_code,omitempty"`
 }
 type PlanOptions struct {
+	Calibration      *cal.Snapshot
 	Turn             *reuse.Turn
 	CheckEffort      func(Target, string) error
 	PrivacyChecked   bool

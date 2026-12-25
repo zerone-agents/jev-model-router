@@ -187,3 +187,36 @@ export function createManagementClient(
   };
 }
 export type Client = ReturnType<typeof createManagementClient>;
+
+export type CalibrationGroup = {
+  node_queries?: number[];
+  generation?: number;
+  expires_at?: string;
+  candidates?: {
+    level: number;
+    status: string;
+    metrics: { queries: number; near_fits: number; near_overflows: number };
+  }[];
+  method: string;
+  profile: string;
+  length_bucket: string;
+  queries: number;
+  state: string;
+  source: string;
+  level?: number;
+  factor_bps: number;
+};
+export type GenerationAttempt = {
+  index: number;
+  model_id?: string;
+  stage: string;
+  context_usage?: {
+    estimated_input_tokens: number;
+    adjusted_input_tokens: number;
+    actual_input_tokens?: number;
+    output_reserve: number;
+    factor_bps: number;
+    source: string;
+    feedback_only?: boolean;
+  };
+};

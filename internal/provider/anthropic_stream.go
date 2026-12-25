@@ -79,7 +79,10 @@ func (g *bifrostGenerator) streamMessages(ctx context.Context, t routing.Target,
 		release()
 		return nil, err
 	}
-	captureStreamErrors(bc)
+	wire := captureStreamErrors(bc)
+	if p.evidence != nil {
+		p.evidence.wire = wire
+	}
 	ch, failure := client.ChatCompletionStreamRequest(bc, r)
 	if failure != nil {
 		err := providerError(bc, failure)

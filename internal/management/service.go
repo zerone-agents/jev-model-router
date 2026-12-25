@@ -21,6 +21,7 @@ type ConfigStore interface {
 }
 type Handler func(context.Context, string, Call) (Result, error)
 type Service struct {
+	CalibrationStatus      func() map[string]any
 	Reuse                  *reuse.Cache
 	Fallback               map[string]any
 	Health                 *routing.HealthGate
@@ -149,6 +150,9 @@ func (s *Service) Execute(ctx context.Context, principal string, c Call) (Result
 		}
 		captureDegraded := s.FailureCaptureDegraded != nil && s.FailureCaptureDegraded()
 		data := map[string]any{"failure_capture_degraded": captureDegraded, "version": cfg.Version, "ready": n > 0 && ((n == 1 && !needsDecision) || cfg.Decision.Model != ""), "enabled_models": n, "records_degraded": degraded, "auto_fallback": s.Fallback}
+		if s.CalibrationStatus != nil {
+			data["dynamic_calibration"] = s.CalibrationStatus()
+		}
 		if s.Reuse != nil {
 			data["reuse"] = s.Reuse.Stats()
 		}

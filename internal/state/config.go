@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/zerone-agents/jev-model-router/contracts"
+	cal "github.com/zerone-agents/jev-model-router/internal/calibration"
 	"github.com/zerone-agents/jev-model-router/internal/management"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
@@ -96,6 +97,8 @@ func (s *Store) Apply(ctx context.Context, principal string, c management.Call, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.calMu.Lock()
+	defer s.calMu.Unlock()
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return management.Result{}, storageError()
@@ -134,34 +137,59 @@ func (s *Store) Apply(ctx context.Context, principal string, c management.Call, 
 	if e = contracts.Validate(c.CapabilityID, c.Input); e != nil {
 		return management.Result{}, routing.Fail("invalid_request", "input does not match capability schema")
 	}
-	prepared, e := prepareProviderProxy(c, current)
-	if e != nil {
-		return management.Result{}, e
-	}
-	prepared, e = s.prepareCredential(ctx, tx, prepared)
-	if e != nil {
-		return management.Result{}, e
-	}
-	resource, e := mutate(&current, prepared)
-	if e != nil {
-		return management.Result{}, e
-	}
-	if e = routing.ValidateSnapshot(current); e != nil {
-		return management.Result{}, e
-	}
-	if e = s.validateManaged(ctx, tx, current); e != nil {
-		return management.Result{}, e
-	}
-	if validate != nil {
-		if e = validate(current); e != nil {
+	var next *cal.Snapshot
+	var r management.Result
+	if c.CapabilityID == "calibration.reset" {
+		var reset cal.Reset
+		if json.Unmarshal(c.Input, &reset) != nil || s.dynamic == nil {
+			return management.Result{}, routing.Fail("invalid_request", "invalid calibration reset")
+		}
+		next, e = s.prepareCalibration(ctx, tx, current, &reset)
+		if e != nil {
+			return management.Result{}, e
+		}
+		out := map[string]any{"version": current.Version, "model_id": reset.ModelID, "generation": next.Epoch}
+		if reset.Profile != "" {
+			out["profile"] = reset.Profile
+		}
+		if reset.Bucket != "" {
+			out["length_bucket"] = reset.Bucket
+		}
+		r = management.Success(out, s.now())
+	} else {
+		prepared, e := prepareProviderProxy(c, current)
+		if e != nil {
+			return management.Result{}, e
+		}
+		prepared, e = s.prepareCredential(ctx, tx, prepared)
+		if e != nil {
+			return management.Result{}, e
+		}
+		resource, e := mutate(&current, prepared)
+		if e != nil {
+			return management.Result{}, e
+		}
+		if e = routing.ValidateSnapshot(current); e != nil {
+			return management.Result{}, e
+		}
+		if e = s.validateManaged(ctx, tx, current); e != nil {
+			return management.Result{}, e
+		}
+		if validate != nil {
+			if e = validate(current); e != nil {
+				return management.Result{}, e
+			}
+		}
+		current.Version++
+		if e = save(ctx, tx, current); e != nil {
+			return management.Result{}, e
+		}
+		r = management.Success(map[string]any{"version": current.Version, "resource": resource}, s.now())
+		next, e = s.prepareCalibration(ctx, tx, current, nil)
+		if e != nil {
 			return management.Result{}, e
 		}
 	}
-	current.Version++
-	if e = save(ctx, tx, current); e != nil {
-		return management.Result{}, e
-	}
-	r := management.Success(map[string]any{"version": current.Version, "resource": resource}, s.now())
 	encoded, _ := json.Marshal(r)
 	if _, e = tx.ExecContext(ctx, `DELETE FROM idempotency WHERE expires_ns<=?`, s.now().UnixNano()); e != nil {
 		return r, storageError()
@@ -171,6 +199,9 @@ func (s *Store) Apply(ctx context.Context, principal string, c management.Call, 
 	}
 	if e = tx.Commit(); e != nil {
 		return management.Result{}, storageError()
+	}
+	if next != nil {
+		s.dynamic.Publish(next, s.now())
 	}
 	return r, nil
 }

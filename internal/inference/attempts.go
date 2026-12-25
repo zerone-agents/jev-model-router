@@ -3,6 +3,7 @@ package inference
 import (
 	"context"
 	"errors"
+	cal "github.com/zerone-agents/jev-model-router/internal/calibration"
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
 	"github.com/zerone-agents/jev-model-router/internal/health"
 	"github.com/zerone-agents/jev-model-router/internal/reuse"
@@ -11,6 +12,7 @@ import (
 )
 
 type AttemptResult struct {
+	InputTokens                int64
 	Err                        error
 	Committed                  bool
 	RetryableGenerationFailure bool
@@ -22,6 +24,10 @@ func (r *Request) Attempts() []AttemptSummary {
 	return append([]AttemptSummary(nil), r.record.Attempts...)
 }
 func (r *Request) Execute(req routing.Request, check func(routing.Target) error, estimate routing.PreparedEstimate, summary string, run AttemptRunner) error {
+	var calibration *cal.Snapshot
+	if r.service.Planner != nil {
+		calibration = r.service.Planner.Calibration.View()
+	}
 	cfg := r.service.Fallback
 	enabled := req.Model == "auto" && cfg.Enabled && cfg.MaxRetries == 1
 	if enabled {
@@ -84,7 +90,7 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 			return r.wrap(terminalError(r.ctx, e))
 		}
 		start := time.Now()
-		r.options = routing.PlanOptions{Turn: r.Turn, CheckEffort: r.CheckEffort, ExcludedModelIDs: excluded, Retry: retry, PrivacyChecked: privacyChecked, LocalOnly: localOnly}
+		r.options = routing.PlanOptions{Calibration: calibration, Turn: r.Turn, CheckEffort: r.CheckEffort, ExcludedModelIDs: excluded, Retry: retry, PrivacyChecked: privacyChecked, LocalOnly: localOnly}
 		r.current = index
 		before := r.record.DecisionMillis
 		plan, err := r.PlanPrepared(req, check, estimate, summary)
@@ -134,6 +140,18 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 			a.ErrorCode = diag.Code
 			d.AttemptSummary = a
 			d.Diagnostic = &diag
+		}
+		if a.Stage == "generation" {
+			actual := result.InputTokens
+			if result.Err != nil || actual < 0 {
+				actual = 0
+			}
+			usage, feedback := plan.UsageFeedback(calibration, r.record.QueryID, r.record.RequestID, actual, d.Diagnostic != nil && d.Diagnostic.UpstreamCode == "context_length_exceeded")
+			a.ContextUsage = usage
+			d.AttemptSummary = a
+			if feedback != nil {
+				r.service.Planner.Calibration.Submit(*feedback)
+			}
 		}
 		r.record.Attempts = append(r.record.Attempts, a)
 		r.diagnostics = append(r.diagnostics, d)

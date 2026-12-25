@@ -19,6 +19,13 @@ The management API persists runtime business configuration in SQLite. Environmen
 | stream_buffer | 8 |
 | retention_days | 7 |
 | record_max_count | 100000 |
+| dynamic_calibration_enabled | true |
+
+Set `JEV_ROUTER_DYNAMIC_CALIBRATION_ENABLED=false` to stop both learning and
+application on restart. Existing evidence ages normally. Manual factors and
+trusted exact counts still apply. Inspect `status.get.dynamic_calibration` for
+queue drops, write or restore degradation, and the last successful flush.
+See [context calibration](context-calibration.md) for local storage and reset.
 
 These initial defaults passed local boundary tests; they are not latency promises for real models. Durations accept Go duration strings. Numeric limits must be positive.
 

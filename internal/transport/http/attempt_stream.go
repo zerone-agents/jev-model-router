@@ -9,6 +9,7 @@ import (
 )
 
 type diagnosticChat struct {
+	usage usageCounter
 	routing.EventStream
 	r        *inference.Request
 	terminal bool
@@ -16,9 +17,13 @@ type diagnosticChat struct {
 
 func (s *diagnosticChat) Next(ctx context.Context) (routing.Event, error) {
 	e, err := s.EventStream.Next(ctx)
+	s.usage.chat(e.Usage)
 	for _, c := range e.Choices {
 		if c.FinishReason != nil {
 			s.terminal = true
+			if !validChatFinish(*c.FinishReason) {
+				s.usage.add(-1)
+			}
 		}
 	}
 	if err == io.EOF && !s.terminal {
@@ -31,6 +36,7 @@ func (s *diagnosticChat) Next(ctx context.Context) (routing.Event, error) {
 }
 
 type diagnosticMessages struct {
+	usage usageCounter
 	provider.MessageStream
 	r        *inference.Request
 	terminal bool
@@ -38,6 +44,9 @@ type diagnosticMessages struct {
 
 func (s *diagnosticMessages) Next(ctx context.Context) (provider.MessageEvent, error) {
 	e, err := s.MessageStream.Next(ctx)
+	if e.Type == "message_start" || e.Type == "message_delta" {
+		s.usage.messages(e.Data)
+	}
 	if e.Terminal {
 		s.terminal = true
 	}

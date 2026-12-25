@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	cal "github.com/zerone-agents/jev-model-router/internal/calibration"
 	"github.com/zerone-agents/jev-model-router/internal/credential"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"github.com/zerone-agents/jev-model-router/templates"
@@ -20,6 +21,10 @@ import (
 var migrations embed.FS
 
 type Store struct {
+	dynamic                *cal.Runtime
+	calMu                  sync.Mutex
+	stopCal, doneCal       chan struct{}
+	calDB                  *sql.DB
 	captureKeyPath         string
 	failureCaptureDegraded atomic.Bool
 	recordLimit            int // Configured before serving requests.
@@ -65,6 +70,9 @@ func OpenWithCipher(path string, now func() time.Time, cipher *credential.Cipher
 		db.Close()
 		return nil, e
 	}
+	u.RawQuery = "_pragma=foreign_keys(1)&_pragma=busy_timeout(40)"
+	s.calDB = sql.OpenDB(sqliteConnector{source: registered.Driver(), dsn: u.String()})
+	s.calDB.SetMaxOpenConns(1)
 	return s, nil
 }
 func (s *Store) migrate() error {
@@ -105,5 +113,11 @@ func (s *Store) migrate() error {
 	}
 	return nil
 }
-func (s *Store) Close() error { return s.db.Close() }
-func storageError() error     { return routing.Fail("storage_error", "configuration storage unavailable") }
+func (s *Store) Close() error {
+	s.StopCalibration()
+	if s.calDB != nil {
+		_ = s.calDB.Close()
+	}
+	return s.db.Close()
+}
+func storageError() error { return routing.Fail("storage_error", "configuration storage unavailable") }

@@ -54,7 +54,11 @@ func executeChat(ctx context.Context, execution *inference.Request, executor *ro
 			if e != nil {
 				return inference.AttemptResult{Err: e, RetryableGenerationFailure: routing.HealthOutcome(e).Kind != ""}
 			}
-			return inference.AttemptResult{Err: output.complete(result, plan), Committed: true}
+			var usage usageCounter
+			if completedChat(result.Choices) {
+				usage.chat(result.Usage)
+			}
+			return inference.AttemptResult{Err: output.complete(result, plan), Committed: true, InputTokens: usage.input}
 		}
 		streamCtx, stop := context.WithCancelCause(attemptCtx)
 		defer stop(context.Canceled)
@@ -77,6 +81,12 @@ func executeChat(ctx context.Context, execution *inference.Request, executor *ro
 		if !stopOpening() {
 			return inference.AttemptResult{Err: contextError(firstCtx, firstCtx.Err()), RetryableGenerationFailure: true}
 		}
-		return inference.AttemptResult{Err: output.stream(streamCtx, &diagnosticChat{EventStream: replay, r: execution}, plan), Committed: true}
+		stream := &diagnosticChat{EventStream: replay, r: execution}
+		err := output.stream(streamCtx, stream, plan)
+		input := stream.usage.input
+		if v, ok := source.(interface{ VerifiedInput(int64) int64 }); ok && err == nil {
+			input = v.VerifiedInput(input)
+		}
+		return inference.AttemptResult{Err: err, Committed: true, InputTokens: input}
 	})
 }

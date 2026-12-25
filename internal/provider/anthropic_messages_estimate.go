@@ -23,7 +23,7 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 	var doc messagesDocument
 	_ = json.Unmarshal(p.body, &doc)
 	limit, _ := new(big.Rat).SetString(string(doc.MaxTokens))
-	e := routing.ContextEstimate{Method: routing.NativeContextEstimatorVersion, OutputReserve: limit.Num().Int64(), CoverageKnown: true}
+	e := routing.ContextEstimate{ExplicitReserve: true, Method: routing.NativeContextEstimatorVersion, OutputReserve: limit.Num().Int64(), CoverageKnown: true}
 	uncovered := map[string]bool{}
 	text := func(s string) { e.TextBytes = nativeSum(e.TextBytes, int64(len(s))) }
 	structure := func(raw json.RawMessage) {
@@ -81,6 +81,10 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 	}
 	for _, raw := range doc.Tools {
 		uncovered["tool_definitions"] = true
+		var tool map[string]json.RawMessage
+		if json.Unmarshal(raw, &tool) != nil || tool["cache_control"] != nil {
+			uncovered["unknown_input"] = true
+		}
 		e.FramingTokens = nativeSum(e.FramingTokens, 8)
 		structure(raw)
 	}

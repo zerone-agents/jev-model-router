@@ -78,6 +78,12 @@ func adjustInputTokens(input, factorBPS int64) int64 {
 // CapacityCheck describes screening, not a guarantee of upstream acceptance.
 // ContextEstimate remains the unmodified base estimate for compatibility.
 type CapacityCheck struct {
+	Source                string   `json:"source,omitempty"`
+	Profile               string   `json:"profile,omitempty"`
+	LengthBucket          string   `json:"length_bucket,omitempty"`
+	Level                 int      `json:"level,omitempty"`
+	Generation            uint64   `json:"generation,omitempty"`
+	SampleCount           int      `json:"sample_count,omitempty"`
 	ModelID               string   `json:"model_id"`
 	ContextLimit          int64    `json:"context_limit"`
 	Method                string   `json:"method"`

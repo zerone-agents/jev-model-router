@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/providers/anthropic"
@@ -37,6 +38,7 @@ func completeNativePassthrough(ctx *schemas.BifrostContext, client *bifrost.Bifr
 		err.RetryAfter = retryAfterHeaders(out.Headers)
 		return routing.Completion{}, err
 	}
+	duplicate := jsoncheck.RejectDuplicateKeys(out.Body) != nil
 	projected, err := projectServerTools(out.Body)
 	if err != nil {
 		return routing.Completion{}, err
@@ -45,7 +47,11 @@ func completeNativePassthrough(ctx *schemas.BifrostContext, client *bifrost.Bifr
 	if json.Unmarshal(projected, &native) != nil {
 		return routing.Completion{}, nativeError(502)
 	}
-	return anthropicUpstreamCompletion(native.ToBifrostChatResponse(ctx), projected, tools, signatureOptional)
+	res, err := anthropicUpstreamCompletion(native.ToBifrostChatResponse(ctx), projected, tools, signatureOptional)
+	if err == nil && duplicate && res.Usage != nil {
+		res.Usage.Unverified = true
+	}
+	return res, err
 }
 
 // Present the raw SDK transport chunks as one reader. Framing, bounds and

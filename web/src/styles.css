@@ -1048,3 +1048,39 @@ details[open] .turn-name::before {
     max-width: 100%;
   }
 }
+
+.calibration {
+  margin: 18px 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.calibration-heading, .attempt-usage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+.calibration-heading strong { margin-right: auto; }
+.calibration-row {
+  display: grid;
+  grid-template-columns: 56px repeat(4, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.calibration-cell, .attempt-usage {
+  background: var(--paper);
+  color: var(--muted);
+  padding: 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.calibration-cell { display: grid; gap: 4px; }
+.calibration-cell b, .attempt-usage strong { color: #262421; }
+@media (max-width: 1000px) {
+  .calibration-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .calibration-row strong { grid-column: 1 / -1; }
+}
+.calibration-cell summary { cursor: pointer; color: var(--accent); }
+.calibration-cell details small { display: block; margin-top: 6px; }

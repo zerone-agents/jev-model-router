@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 	"math"
 	"reflect"
@@ -10,10 +11,13 @@ import (
 )
 
 type nativeUsage struct {
-	Input  *int64 `json:"input_tokens"`
-	Output *int64 `json:"output_tokens"`
-	Read   *int64 `json:"cache_read_input_tokens"`
-	Write  *int64 `json:"cache_creation_input_tokens"`
+	conflict bool
+	creation CacheCreation
+	Creation json.RawMessage `json:"cache_creation,omitempty"`
+	Input    *int64          `json:"input_tokens"`
+	Output   *int64          `json:"output_tokens"`
+	Read     *int64          `json:"cache_read_input_tokens"`
+	Write    *int64          `json:"cache_creation_input_tokens"`
 }
 
 func (u nativeUsage) normalized() (*routing.Usage, error) {
@@ -29,7 +33,8 @@ func (u nativeUsage) normalized() (*routing.Usage, error) {
 			total += *v
 		}
 	}
-	result := &routing.Usage{InputTokens: total - *u.Output, OutputTokens: *u.Output, TotalTokens: total}
+	u.creation.Observe(u.Creation)
+	result := &routing.Usage{Unverified: u.conflict || !u.creation.Matches(u.Write), InputTokens: total - *u.Output, OutputTokens: *u.Output, TotalTokens: total}
 	details := map[string]int64{}
 	if u.Read != nil {
 		details["cached_tokens"] = *u.Read
@@ -76,6 +81,7 @@ func nativeFinish(stop string) (string, error) {
 	}
 }
 func anthropicUpstreamCompletion(in *schemas.BifrostChatResponse, raw json.RawMessage, tools, signatureOptional bool) (routing.Completion, error) {
+	duplicate := jsoncheck.RejectDuplicateKeys(raw) != nil
 	var body nativeResponse
 	if json.Unmarshal(raw, &body) != nil || body.Type != "message" || body.Role != "assistant" || body.ID == "" {
 		return routing.Completion{}, nativeError(502)
@@ -158,6 +164,9 @@ func anthropicUpstreamCompletion(in *schemas.BifrostChatResponse, raw json.RawMe
 	out.Choices[0].FinishReason = &finish
 	out.Usage = nil
 	if body.Usage != nil {
+		if duplicate {
+			body.Usage.conflict = true
+		}
 		out.Usage, e = body.Usage.normalized()
 	}
 	return out, e

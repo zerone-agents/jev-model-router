@@ -21,3 +21,27 @@ func TestInspectionCalibrationOutputContract(t *testing.T) {
 		t.Fatal("discovered inspection schema rejects capacity diagnostics", err)
 	}
 }
+
+func TestDynamicDiscovery(t *testing.T) {
+	seen := 0
+	for _, c := range Catalog() {
+		switch c.ID {
+		case "calibration.list", "calibration.get", "calibration.reset":
+			seen++
+			if c.Write != (c.ID == "calibration.reset") || c.Role != "settings" {
+				t.Fatal(c.ID)
+			}
+			for _, e := range c.Examples {
+				if Validate(c.ID, e) != nil {
+					t.Fatalf("%s %s", c.ID, e)
+				}
+			}
+		}
+	}
+	if seen != 3 {
+		t.Fatal(seen)
+	}
+	if Validate("calibration.reset", json.RawMessage(`{"model_id":"m","length_bucket":"short"}`)) == nil {
+		t.Fatal("ambiguous reset")
+	}
+}

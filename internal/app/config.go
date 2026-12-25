@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	DynamicCalibration                                             bool
 	Reuse                                                          reuse.Config
 	Fallback                                                       inference.FallbackConfig
 	Health                                                         health.Config
@@ -33,7 +34,7 @@ type Config struct {
 }
 
 func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error) {
-	c := Config{Reuse: reuse.DefaultConfig(), Fallback: inference.DefaultFallbackConfig(), Health: health.DefaultConfig(), Playground: playground.DefaultLimits(), DecisionMaxBytes: decision.DefaultMaxBytes, Listen: "127.0.0.1:8080", Database: ".data/router.sqlite", SettingsRef: "env:JEV_ROUTER_SETTINGS_TOKEN", InferenceRef: "env:JEV_ROUTER_INFERENCE_TOKEN", DecisionTimeout: 10 * time.Second, FirstEventTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, RecordTimeout: 100 * time.Millisecond, RecordMaintenanceTimeout: defaultRecordMaintenanceTimeout, MaxBodyBytes: 16 << 20, StreamBuffer: 8, RetentionDays: 7, RecordMaxCount: 100000}
+	c := Config{DynamicCalibration: true, Reuse: reuse.DefaultConfig(), Fallback: inference.DefaultFallbackConfig(), Health: health.DefaultConfig(), Playground: playground.DefaultLimits(), DecisionMaxBytes: decision.DefaultMaxBytes, Listen: "127.0.0.1:8080", Database: ".data/router.sqlite", SettingsRef: "env:JEV_ROUTER_SETTINGS_TOKEN", InferenceRef: "env:JEV_ROUTER_INFERENCE_TOKEN", DecisionTimeout: 10 * time.Second, FirstEventTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, RecordTimeout: 100 * time.Millisecond, RecordMaintenanceTimeout: defaultRecordMaintenanceTimeout, MaxBodyBytes: 16 << 20, StreamBuffer: 8, RetentionDays: 7, RecordMaxCount: 100000}
 	values := map[string]json.RawMessage{}
 	if path != "" {
 		b, e := os.ReadFile(path)
@@ -60,6 +61,7 @@ func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error)
 	numbers["playground_enabled"] = true
 	durations["reuse_ttl"] = &c.Reuse.TTL
 	numbers["reuse_enabled"] = true
+	numbers["dynamic_calibration_enabled"] = true
 	numbers["reuse_max_entries"] = true
 	durations["playground_timeout"] = &c.Playground.Timeout
 	for k := range values {
@@ -113,6 +115,13 @@ func LoadConfig(path string, lookup func(string) (string, bool)) (Config, error)
 			return c, e
 		}
 		if !ok {
+			continue
+		}
+		if k == "dynamic_calibration_enabled" {
+			if v != "true" && v != "false" {
+				return c, errors.New("invalid dynamic_calibration_enabled boolean")
+			}
+			c.DynamicCalibration = v == "true"
 			continue
 		}
 		if k == "reuse_enabled" {

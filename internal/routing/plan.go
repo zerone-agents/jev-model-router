@@ -3,11 +3,13 @@ package routing
 import (
 	"context"
 	"errors"
+	cal "github.com/zerone-agents/jev-model-router/internal/calibration"
 	"github.com/zerone-agents/jev-model-router/internal/health"
 	"github.com/zerone-agents/jev-model-router/internal/reuse"
 )
 
 type Planner struct {
+	Calibration       *cal.Runtime
 	Reuse             reuse.Scope
 	PrivacyClassifier PrivacyClassifier
 	Health            *HealthGate
@@ -127,6 +129,10 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		if err != nil {
 			return result, Fail("health_unavailable", "upstream health state unavailable")
 		}
+	}
+	view := options.Calibration
+	if view == nil {
+		view = p.Calibration.View()
 	}
 	estimate := p.Estimate
 	estimates := map[string]ContextEstimate{}
@@ -249,6 +255,17 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			result.ModelID = m.ID
 			result.CandidateIDs = []string{m.ID}
 			result.Path = "explicit"
+			if options.Calibration != nil {
+				if preparedEstimate != nil {
+					if value, precise, err := preparedEstimate(target); err == nil && !precise {
+						result.ContextEstimate = &value
+					}
+				} else if !prepared {
+					if value, err := EstimateTargetContext(target, r); err == nil {
+						result.ContextEstimate = &value
+					}
+				}
+			}
 			result.EffectiveEffort = outgoingEffort(target, result.EffectiveEffort)
 			return result, nil
 		}
@@ -275,7 +292,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			return result, e
 		}
 		if value, ok := estimates[m.ID]; ok {
-			diagnostic := capacityCheck(target, value, isExact)
+			diagnostic := p.screen(view, target, value, isExact)
 			units = diagnostic.TotalTokens
 			result.CapacityChecks = append(result.CapacityChecks, diagnostic)
 		}

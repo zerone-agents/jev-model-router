@@ -223,6 +223,30 @@ and retention notices. See [operational checks](../docs/configuration.md#record-
 
 ## Context calibration
 
+Settings callers can discover `calibration.list`, `calibration.get` and
+`calibration.reset`. Page with `limit` (1 to 100, default 50) and the returned
+`next_cursor` until empty. Counts deduplicate Queries across overlapping
+scopes. Detail uses `model_id` and separates Chat and native Messages. Each
+leaf reports source, state, factor, evidence and validation when available.
+`node_queries` lists L1 model, L2 profile and L3 bucket counts in order.
+`epoch` fences in-flight feedback across Settings edits. The activation
+generation identifies an effective policy within a binding.
+
+Reset accepts `model_id`, optionally `profile` and then `length_bucket`. It
+spans both estimators. Supply the write envelope with current version and a
+fresh key. Receipt replay is safe after new observations. The configuration
+version and manual factor stay unchanged. When restore is incomplete, a new
+reset returns `storage_error` without committing a receipt. Resolve the storage
+problem and restart before retrying. Check readback before issuing
+another reset. `status.get.dynamic_calibration` reports runtime health.
+
+Auto capacity checks can include `source`, `profile`, `length_bucket`, `level`,
+`generation` and `sample_count`. A validated tools policy may apply even when
+manual coverage excludes tools. Generation records expose optional
+`attempts[].context_usage`. Absent actual input means unknown. Explicit
+feedback carries `feedback_only` and cannot exclude a candidate.
+
+
 `models.put` accepts optional `context_calibration` with integer `factor_bps`
 (10000–40000) and an evidence `binding`. Read `providers.get` and `models.get`
 first. Bind the provider ID, upstream name, provider API prefix without trailing
@@ -255,7 +279,7 @@ for reason codes. At most 200 entries are returned. More set
 `candidate_exclusions_truncated` to true.
 
 Images, tool definitions, historical calls/results, tool choice and structured
-output bypass calibration for the entire request. Inspection reports
+output bypass manual calibration for the entire request. Inspection reports
 `input_outside_calibration_coverage` and `uncovered_inputs`. Native cache or opaque
 thinking and unclassified input also use the base estimate. Pure text, text blocks,
 and code/JSON pasted as text are covered. Both inference and inspection use the

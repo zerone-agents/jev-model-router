@@ -362,6 +362,28 @@ func run() error {
 	return nil
 }
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "freeze" || os.Args[1] == "accept" || os.Args[1] == "reproduce") {
+		if err := acceptCommand(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "batch" {
+		if err := batchCommand(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "replay" {
+		if err := runReplay(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
