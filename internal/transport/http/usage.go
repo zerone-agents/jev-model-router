@@ -24,7 +24,7 @@ func (c *usageCounter) add(n int64) {
 }
 func (c *usageCounter) chat(u *routing.Usage) {
 	if u != nil {
-		if u.OutputTokens < 0 || u.InputTokens > math.MaxInt64-u.OutputTokens || u.TotalTokens != 0 && u.TotalTokens < u.InputTokens {
+		if u.Unverified || u.InputTokens < 0 || u.OutputTokens < 0 || u.InputTokens > math.MaxInt64-u.OutputTokens || u.TotalTokens != u.InputTokens+u.OutputTokens {
 			c.add(-1)
 			return
 		}
@@ -59,4 +59,18 @@ func (c *usageCounter) messages(body []byte) {
 		}
 		c.add(total)
 	}
+}
+
+func completedChat(choices []routing.Choice) bool {
+	for _, c := range choices {
+		if c.FinishReason == nil || c.Message == nil {
+			return false
+		}
+		switch *c.FinishReason {
+		case "stop", "length", "tool_calls", "function_call":
+		default:
+			return false
+		}
+	}
+	return len(choices) > 0
 }

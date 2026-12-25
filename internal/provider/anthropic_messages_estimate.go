@@ -81,6 +81,10 @@ func (p *PreparedMessages) Estimate(_ routing.Target) (routing.ContextEstimate, 
 	}
 	for _, raw := range doc.Tools {
 		uncovered["tool_definitions"] = true
+		var tool map[string]json.RawMessage
+		if json.Unmarshal(raw, &tool) != nil || tool["cache_control"] != nil {
+			uncovered["unknown_input"] = true
+		}
 		e.FramingTokens = nativeSum(e.FramingTokens, 8)
 		structure(raw)
 	}

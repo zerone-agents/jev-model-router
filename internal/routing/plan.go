@@ -255,7 +255,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			result.ModelID = m.ID
 			result.CandidateIDs = []string{m.ID}
 			result.Path = "explicit"
-			if view != nil {
+			if options.Calibration != nil {
 				if preparedEstimate != nil {
 					if value, precise, err := preparedEstimate(target); err == nil && !precise {
 						result.ContextEstimate = &value

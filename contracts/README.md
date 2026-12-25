@@ -235,7 +235,9 @@ generation identifies an effective policy within a binding.
 Reset accepts `model_id`, optionally `profile` and then `length_bucket`. It
 spans both estimators. Supply the write envelope with current version and a
 fresh key. Receipt replay is safe after new observations. The configuration
-version and manual factor stay unchanged. Check readback before issuing
+version and manual factor stay unchanged. When restore is incomplete, a new
+reset returns `storage_error` without committing a receipt. Resolve the storage
+problem and restart before retrying. Check readback before issuing
 another reset. `status.get.dynamic_calibration` reports runtime health.
 
 Auto capacity checks can include `source`, `profile`, `length_bucket`, `level`,

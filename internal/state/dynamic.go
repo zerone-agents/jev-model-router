@@ -28,7 +28,7 @@ type calibrationState struct {
 	Digest [32]byte
 }
 
-func loadCalibration(ctx context.Context, db *sql.DB, now time.Time) (map[cal.Key]*cal.Book, error) {
+func loadCalibration(ctx context.Context, db queryer, now time.Time) (map[cal.Key]*cal.Book, error) {
 	var dirty int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM calibration_states WHERE id=?", dirtyKey).Scan(&dirty); err != nil {
 		return nil, err
@@ -208,7 +208,7 @@ func (s *Store) StartCalibration(enabled bool) *cal.Runtime {
 			enabled = false
 		}
 	}
-	r := cal.Restore(enabled, data, err == nil, epoch)
+	r := cal.Restore(enabled && err == nil, data, err == nil, epoch)
 	s.dynamic = r
 	s.stopCal = make(chan struct{})
 	s.doneCal = make(chan struct{})
@@ -263,6 +263,9 @@ func (s *Store) flushCalibration(items []cal.Feedback, final bool) error {
 	defer s.calMu.Unlock()
 	now := s.now()
 	r := s.dynamic
+	if !r.Restored() {
+		return storageError()
+	}
 	if final {
 		items = append(items, r.Drain()...)
 	}
@@ -331,6 +334,20 @@ func (s *Store) prepareCalibration(ctx context.Context, tx *sql.Tx, cfg routing.
 		return nil, nil
 	}
 	old := s.dynamic.State()
+	if !s.dynamic.Restored() {
+		// The empty startup snapshot cannot prove which rows a reset cleared.
+		// Require a successful restart before acknowledging a reset. Ordinary
+		// configuration changes still reconcile against the durable bindings.
+		if reset != nil {
+			return nil, storageError()
+		}
+		data, err := loadCalibration(ctx, tx, s.now())
+		var epoch uint64
+		if err != nil || tx.QueryRowContext(ctx, "SELECT calibration_epoch FROM config_meta WHERE id=1").Scan(&epoch) != nil {
+			return nil, storageError()
+		}
+		old = &cal.Snapshot{Epoch: epoch, Data: data}
+	}
 	next := &cal.Snapshot{Epoch: old.Epoch + 1, Data: maps.Clone(old.Data)}
 	targets := map[string]routing.Target{}
 	for _, m := range cfg.Models {

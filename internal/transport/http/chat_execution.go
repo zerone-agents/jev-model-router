@@ -55,7 +55,9 @@ func executeChat(ctx context.Context, execution *inference.Request, executor *ro
 				return inference.AttemptResult{Err: e, RetryableGenerationFailure: routing.HealthOutcome(e).Kind != ""}
 			}
 			var usage usageCounter
-			usage.chat(result.Usage)
+			if completedChat(result.Choices) {
+				usage.chat(result.Usage)
+			}
 			return inference.AttemptResult{Err: output.complete(result, plan), Committed: true, InputTokens: usage.input}
 		}
 		streamCtx, stop := context.WithCancelCause(attemptCtx)

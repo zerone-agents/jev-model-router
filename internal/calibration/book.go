@@ -100,11 +100,12 @@ type Drift struct {
 	Low, Severe, Overflow bool
 }
 type Destination struct {
-	Leaf      Scope
-	Pairs     [3]Pair
-	Winner    Policy
-	Recent    []Drift
-	Suspended bool
+	RevokedThrough uint64
+	Leaf           Scope
+	Pairs          [3]Pair
+	Winner         Policy
+	Recent         []Drift
+	Suspended      bool
 }
 type Book struct {
 	Limit, Manual   int64
@@ -152,6 +153,7 @@ func (d *Destination) invalidate(reason string) {
 	}
 }
 func (d *Destination) suspend() {
+	d.RevokedThrough = max(d.RevokedThrough, d.Winner.Generation)
 	d.Winner = Policy{}
 	d.Recent = nil
 	d.Suspended = true

@@ -280,3 +280,40 @@ data: [DONE]
 		t.Fatal(sums)
 	}
 }
+
+func TestCalibrationRejectsBadChatEvidence(t *testing.T) {
+	i := newInstance(t)
+	replies := make(chan string, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, <-replies)
+	}))
+	defer up.Close()
+	i.put("providers.put", map[string]any{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+	i.put("models.put", model("alpha", true))
+	msg := strings.Repeat("a", 5000)
+	inspect := i.call("route.inspect", map[string]any{"model": "alpha", "messages": []map[string]string{{"role": "user", "content": msg}}}, 0, "")
+	if !inspect.OK || bytes.Contains(inspect.Data, []byte(`"context_estimate"`)) || bytes.Contains(inspect.Data, []byte(`"capacity_checks"`)) || !bytes.Contains(inspect.Data, []byte(`"context_exact":false`)) {
+		t.Errorf("explicit inspection: %.400s", inspect.Data)
+	}
+	for _, tc := range []struct{ finish, usage string }{
+		{`"stop"`, `{"prompt_tokens":1111,"completion_tokens":123,"total_tokens":1112}`},
+		{`"stop"`, `{"prompt_tokens":1000,"completion_tokens":1,"total_tokens":1001,"prompt_tokens_details":{"cached_tokens":2000}}`},
+		{`"stop"`, `{"prompt_tokens":1111}`},
+		{`null`, `{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}`},
+	} {
+		replies <- fmt.Sprintf(`{"id":"c","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":%s}],"usage":%s}`, tc.finish, tc.usage)
+		code, out := i.request("POST", "/v1/chat/completions", "inference-secret", `{"model":"auto","messages":[{"role":"user","content":"`+msg+`"}]}`)
+		if code != 200 || !bytes.Contains(out, []byte("OK")) {
+			t.Fatalf("response changed: %d %.200s", code, out)
+		}
+	}
+	i.server.Close()
+	i.close()
+	i.start()
+	res := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
+	var detail struct{ Queries int }
+	if !res.OK || json.Unmarshal(res.Data, &detail) != nil || detail.Queries != 0 {
+		t.Fatal("invalid samples", detail.Queries, res.Error)
+	}
+}

@@ -201,6 +201,7 @@ func (r Request) MarshalJSON() ([]byte, error) {
 }
 
 type Usage struct {
+	Unverified    bool            `json:"-"`
 	TotalTokens   int64           `json:"total_tokens,omitempty"`
 	InputDetails  json.RawMessage `json:"input_details,omitempty"`
 	OutputDetails json.RawMessage `json:"output_details,omitempty"`

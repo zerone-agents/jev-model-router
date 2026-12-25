@@ -130,7 +130,13 @@ func (g *bifrostGenerator) complete(ctx context.Context, t routing.Target, r rou
 	if fail != nil {
 		return routing.Completion{}, providerError(bc, fail)
 	}
-	return completion(out)
+	result, err := completion(out)
+	if result.Usage != nil {
+		var evidence chatEvidence
+		evidence.observe(out.ExtraFields.RawResponse)
+		evidence.mark(result.Usage)
+	}
+	return result, err
 }
 func (g *bifrostGenerator) stream(ctx context.Context, t routing.Target, r routing.Request) (routing.EventStream, error) {
 	if e := Check(t, r); e != nil {
@@ -180,6 +186,7 @@ type stream struct {
 	once          sync.Once
 	finished      bool
 	reportedUsage bool
+	evidence      chatEvidence
 }
 
 func (s *stream) Next(ctx context.Context) (routing.Event, error) {
@@ -210,11 +217,13 @@ func (s *stream) Next(ctx context.Context) (routing.Event, error) {
 			recordSDKRequest(s.record, chunk.BifrostChatResponse.ExtraFields.RawRequest)
 			failurecapture.RecordSDKHeaders(s.record, chunk.BifrostChatResponse.ExtraFields.ProviderResponseHeaders)
 		}
+		s.evidence.observe(chunk.BifrostChatResponse.ExtraFields.RawResponse)
 		s.reportedUsage = s.reportedUsage || hasReportedUsage(chunk.BifrostChatResponse.ExtraFields.RawResponse)
 		if err := s.toolIndexes.normalize(chunk.BifrostChatResponse); err != nil {
 			return routing.Event{}, err
 		}
 		out, e := completion(chunk.BifrostChatResponse)
+		s.evidence.mark(out.Usage)
 		if !s.reportedUsage {
 			out.Usage = nil
 		}

@@ -260,3 +260,17 @@ func TestAnthropicUpstreamCompressedStream(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeConflictingInputCannotTrainChat(t *testing.T) {
+	for _, field := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+		end := strings.Replace(nativeEnd(), `"output_tokens":7`, `"output_tokens":7,"`+field+`":2222`, 1)
+		events, err := collectNative(t, nativeStart()+nativeText()+end)
+		if err != nil || len(events) == 0 {
+			t.Fatal(err)
+		}
+		u := events[len(events)-1].Usage
+		if u == nil || !u.Unverified || u.InputTokens < 2222 {
+			t.Fatal(field, u)
+		}
+	}
+}

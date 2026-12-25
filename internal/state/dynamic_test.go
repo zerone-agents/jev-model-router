@@ -7,6 +7,8 @@ import (
 	"time"
 
 	cal "github.com/zerone-agents/jev-model-router/internal/calibration"
+	"github.com/zerone-agents/jev-model-router/internal/management"
+	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
 
 func TestCalibrationQueueAndRestore(t *testing.T) {
@@ -122,5 +124,84 @@ func TestCalibrationOldestSampleBudget(t *testing.T) {
 	restored, err := loadCalibration(ctx, s.db, now)
 	if err != nil || len(restored) != 2 || len(restored[a].Ratios(cal.Scope{})) != 1 || restored[a].Nodes["/"].Order[0] != "three" || len(restored[b].Ratios(cal.Scope{})) != 1 {
 		t.Fatal("evicted the wrong observation", err)
+	}
+}
+
+func TestIncompleteRestoreCannotAcknowledgeReset(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	cfg, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := routing.Target{Model: routing.Model{ID: "m", ProviderID: "p", Capabilities: routing.Capabilities{ContextLimit: 256000}}, Provider: routing.Provider{ID: "p", BaseURL: "https://example.com/v1"}}
+	cfg.Models = []routing.Model{target.Model}
+	cfg.Providers = []routing.Provider{target.Provider}
+	key := routing.CalibrationKey(target, routing.ContextEstimatorVersion)
+	leaf := cal.Leaf(220000, true, nil)
+	book := cal.NewBook(256000, 13000)
+	book.Leaves[leaf.Key()] = &cal.Destination{Leaf: leaf, Winner: cal.Policy{Generation: 1, Level: 3, Factor: 10500, Deadline: time.Now().Add(time.Hour), Reference: cal.Reference{Manual: 13000, Incumbent: 13000}}}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = save(ctx, tx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = persistBook(ctx, tx, key, book, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO calibration_states VALUES(?,X'01',0)", dirtyKey); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Fail startup reads deterministically, then release the exclusive lock before reset.
+	if _, err = s.db.Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := s.calDB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err = lock.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	runtime := s.StartCalibration(true)
+	if _, err = lock.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	if runtime.Restored() || runtime.View() != nil {
+		t.Fatal("expected unavailable snapshot")
+	}
+	reset := management.Call{CapabilityID: "calibration.reset", Input: []byte(`{"model_id":"m"}`), ExpectedVersion: &cfg.Version, IdempotencyKey: "reset-restore"}
+	if _, err = s.Apply(ctx, "settings", reset, nil); err == nil {
+		t.Fatal("reset acknowledged without complete restore")
+	}
+	s.StopCalibration()
+	var n int
+	for sql, want := range map[string]int{"SELECT count(*) FROM calibration_states WHERE id='unclean'": 1, "SELECT count(*) FROM idempotency WHERE key='reset-restore'": 0} {
+		if err = s.db.QueryRow(sql).Scan(&n); err != nil || n != want {
+			t.Fatal(sql, n, err)
+		}
+	}
+	runtime = s.StartCalibration(true)
+	if !runtime.Restored() || runtime.State().Data[key] == nil || runtime.State().Data[key].Active(leaf).Generation != 0 {
+		t.Fatal("unsafe restore")
+	}
+	if _, err = s.Apply(ctx, "settings", reset, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.StopCalibration()
+	if restored := s.StartCalibration(true); !restored.Restored() || restored.State().Data[key] != nil {
+		t.Fatal("reset lost after restart")
 	}
 }

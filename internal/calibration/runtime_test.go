@@ -42,3 +42,44 @@ func TestDisabledLookup(t *testing.T) {
 		t.Fatal("disabled")
 	}
 }
+
+func TestPolicyReplacementKeepsPinnedAdmission(t *testing.T) {
+	now := time.Now()
+	k := Key{Model: "a"}
+	leaf := Leaf(220000, true, nil)
+	b := NewBook(256000, Base)
+	b.Leaves[leaf.Key()] = &Destination{Leaf: leaf, Winner: Policy{Level: 3, Generation: 1, Deadline: now.Add(time.Hour), Factor: 12000, Reference: Reference{Incumbent: Base, Manual: Base}}}
+	r := NewRuntime(true, map[Key]*Book{k: b}, true)
+	pinned := r.View()
+	next := b.Clone()
+	next.Leaves[leaf.Key()].Winner.Generation = 2
+	next.Leaves[leaf.Key()].Winner.Factor = 14000
+	r.Publish(&Snapshot{Epoch: 1, Data: map[Key]*Book{k: next}}, now)
+	if got := r.Lookup(pinned, k, leaf, now); got.Factor != 12000 || Total(220000, got.Factor, 8000) != 272000 {
+		t.Fatalf("replacement lost old policy: %+v", got)
+	}
+	if r.Lookup(r.View(), k, leaf, now).Factor != 14000 {
+		t.Fatal("new request missed replacement")
+	}
+	suspended := next.Clone()
+	suspended.Leaves[leaf.Key()].suspend()
+	r.Publish(&Snapshot{Epoch: 1, Data: map[Key]*Book{k: suspended}}, now)
+	if r.Lookup(pinned, k, leaf, now).Generation != 0 {
+		t.Fatal("suspended policy revived")
+	}
+}
+func TestManualChangeRechecksRelaxation(t *testing.T) {
+	b := NewBook(256000, Base)
+	s := Leaf(220000, true, nil)
+	d := &Destination{Leaf: s, Winner: Policy{Level: 2, Generation: 1, Factor: 12000, Reference: Reference{Incumbent: Base, Manual: Base}}}
+	d.Pairs[2].Evaluation = NewEvaluation(time.Now(), 14000, d.Winner.Reference)
+	b.Leaves[s.Key()] = d
+	b.Revalidate(256000, 11000)
+	if b.Active(s).Factor != 12000 || d.Pairs[2].Evaluation != nil {
+		t.Fatal("lost safe winner or kept stale challenger")
+	}
+	b.Revalidate(256000, 13000)
+	if b.Active(s).Generation != 0 {
+		t.Fatal("new relaxation retained")
+	}
+}

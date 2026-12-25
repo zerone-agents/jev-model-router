@@ -178,7 +178,9 @@ optionally `profile` or both `profile` and `length_bucket`. This clears the
 selected scope across estimators and invalidates dependent coverage. Supply
 the current version and one idempotency key. Replay the same envelope after
 uncertainty. Read back affected groups and check that the manual configuration
-remains intact. New observations can arrive immediately after reset.
+remains intact. If `restore_degraded` is true, a new reset fails with
+`storage_error`. Check storage and restart to restore evidence before retrying
+the same operation. New observations can arrive immediately after reset.
 
 For manual cold start, read [context calibration](../../docs/context-calibration.md)
 before measuring or changing a factor. Discover `models.put`, `providers.get` and
@@ -191,9 +193,11 @@ Inspect `capacity_checks` for admitted and excluded candidates. Compare base and
 adjusted input separately from output reserve; read the calibration skip reason
 and uncovered input categories. Treat `heuristic_fallback` separately from ordinary
 admission. It can still invoke an estimated-overflow model. Exact counts and
-explicit selection are unchanged; tools, images, structured output and unclassified
-components use the whole-request base estimate. Confirm both inspection and a
-real inference request; a configuration readback alone does not prove calibration.
+explicit selection bypass calibration. Tools skip manual text calibration but can
+use a validated dynamic tools factor. Images, structured output, native cache
+markers and unclassified components use the whole-request base estimate.
+Confirm both inspection and a real inference request. A configuration readback
+alone does not prove calibration.
 
 ## Native Anthropic upstreams
 

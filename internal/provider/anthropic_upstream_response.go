@@ -10,10 +10,11 @@ import (
 )
 
 type nativeUsage struct {
-	Input  *int64 `json:"input_tokens"`
-	Output *int64 `json:"output_tokens"`
-	Read   *int64 `json:"cache_read_input_tokens"`
-	Write  *int64 `json:"cache_creation_input_tokens"`
+	conflict bool
+	Input    *int64 `json:"input_tokens"`
+	Output   *int64 `json:"output_tokens"`
+	Read     *int64 `json:"cache_read_input_tokens"`
+	Write    *int64 `json:"cache_creation_input_tokens"`
 }
 
 func (u nativeUsage) normalized() (*routing.Usage, error) {
@@ -29,7 +30,7 @@ func (u nativeUsage) normalized() (*routing.Usage, error) {
 			total += *v
 		}
 	}
-	result := &routing.Usage{InputTokens: total - *u.Output, OutputTokens: *u.Output, TotalTokens: total}
+	result := &routing.Usage{Unverified: u.conflict, InputTokens: total - *u.Output, OutputTokens: *u.Output, TotalTokens: total}
 	details := map[string]int64{}
 	if u.Read != nil {
 		details["cached_tokens"] = *u.Read

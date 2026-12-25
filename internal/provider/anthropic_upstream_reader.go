@@ -330,6 +330,12 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 				s.body.Usage = &nativeUsage{}
 			}
 			a, b := s.body.Usage, event.Usage
+			// Output grows across deltas, but input and cache partitions must agree.
+			for _, pair := range [][2]*int64{{a.Input, b.Input}, {a.Read, b.Read}, {a.Write, b.Write}} {
+				if pair[0] != nil && pair[1] != nil && *pair[0] != *pair[1] {
+					a.conflict = true
+				}
+			}
 			if b.Input != nil {
 				a.Input = b.Input
 			}

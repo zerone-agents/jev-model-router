@@ -55,6 +55,7 @@ func (r *Runtime) View() *Snapshot {
 	}
 	return r.current.Load()
 }
+func (r *Runtime) Restored() bool   { return r.restored.Load() }
 func (r *Runtime) State() *Snapshot { return r.current.Load() }
 func (r *Runtime) Status() map[string]any {
 	out := map[string]any{"enabled": r.Enabled, "dropped": r.drops.Load(), "restore_degraded": !r.restored.Load(), "write_degraded": r.failed.Load()}
@@ -82,8 +83,14 @@ func (r *Runtime) Lookup(snapshot *Snapshot, k Key, s Scope, now time.Time) Poli
 	if p.Generation == 0 || !now.Before(p.Deadline) {
 		return Policy{}
 	}
+	// Normal replacements do not revoke the request's pinned policy.
+	// A suspension invalidates that generation even after a later recovery.
 	current := r.View()
-	if current.Epoch != snapshot.Epoch || current.Data[k] == nil || current.Data[k].Active(s).Generation != p.Generation {
+	if current.Epoch != snapshot.Epoch || current.Data[k] == nil {
+		return Policy{}
+	}
+	live := current.Data[k].Leaves[s.Key()]
+	if live == nil || live.Winner.Generation == 0 || live.RevokedThrough >= p.Generation {
 		return Policy{}
 	}
 	if _, blocked := r.fences.Load(fence{k, s, p.Generation}); blocked {
@@ -181,11 +188,15 @@ func (b *Book) Revalidate(limit, manual int64) {
 		return
 	}
 	for _, d := range b.Leaves {
-		if b.Limit != limit || d.Leaf.Profile == "text" {
-			d.invalidate("stale")
+		if b.Limit == limit && d.Leaf.Profile != "text" {
+			continue
+		}
+		// A new fallback invalidates challengers frozen against the previous one.
+		// Keep a validated winner unless it would newly relax the manual boundary.
+		d.Pairs = [3]Pair{}
+		if b.Limit != limit || (manual > b.Manual && manual > d.Winner.Factor) {
 			d.Winner = Policy{}
 			d.Recent = nil
-			d.Pairs = [3]Pair{}
 		}
 	}
 	b.Limit = limit
