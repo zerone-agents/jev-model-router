@@ -4,15 +4,17 @@ import (
 	"encoding/json"
 	"math"
 
+	"github.com/zerone-agents/jev-model-router/internal/provider"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
 
 // Repeated cumulative reports count once. A malformed or conflicting report
 // permanently invalidates this attempt's evidence without changing its response.
 type usageCounter struct {
-	parts   [3]*int64
-	input   int64
-	invalid bool
+	creation provider.CacheCreation
+	parts    [3]*int64
+	input    int64
+	invalid  bool
 }
 
 func (c *usageCounter) add(n int64) {
@@ -45,6 +47,7 @@ func (c *usageCounter) messages(body []byte) {
 		return
 	}
 	for _, u := range []map[string]json.RawMessage{doc.Message.Usage, doc.Usage} {
+		c.creation.Observe(u["cache_creation"])
 		for i, k := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
 			if raw, ok := u[k]; ok {
 				var n *int64
@@ -56,7 +59,8 @@ func (c *usageCounter) messages(body []byte) {
 			}
 		}
 	}
-	if c.parts[0] == nil {
+	if c.parts[0] == nil || !c.creation.Matches(c.parts[2]) {
+		c.input = 0
 		return
 	}
 	var total int64

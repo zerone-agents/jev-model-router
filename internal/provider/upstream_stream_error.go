@@ -6,6 +6,7 @@ import (
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -21,7 +22,8 @@ type capturedError struct {
 // The SDK discards RawResponse for OpenAI SSE errors. Observe signatures before
 // projecting errors at its reader boundary: this reader can run ahead of Next.
 // Keep original frames, normal parsing and terminal behavior unchanged.
-func captureStreamErrors(ctx *schemas.BifrostContext, taps ...func(int, string, []byte, string)) {
+func captureStreamErrors(ctx *schemas.BifrostContext, taps ...func(int, string, []byte, string)) *atomic.Int64 {
+	verified := new(atomic.Int64)
 	state := &capturedError{}
 	signatures, _ := ctx.Value(signatureRedactionKey{}).(*signatureRedaction)
 	if signatures == nil {
@@ -34,13 +36,16 @@ func captureStreamErrors(ctx *schemas.BifrostContext, taps ...func(int, string, 
 			if len(taps) != 0 {
 				reader = failurecapture.ObserveNativeStream(reader, taps[0])
 			}
-			return &errorDataReader{SSEDataReader: providerUtils.GetSSEDataReader(nil, reader), state: state, ctx: ctx, signatures: signatures}
+			return &errorDataReader{verified: verified, SSEDataReader: providerUtils.GetSSEDataReader(nil, reader), state: state, ctx: ctx, signatures: signatures}
 		},
 	})
+	return verified
 }
 
 type errorDataReader struct {
 	providerUtils.SSEDataReader
+	evidence   chatEvidence
+	verified   *atomic.Int64
 	state      *capturedError
 	ctx        context.Context
 	signatures *signatureRedaction
@@ -48,7 +53,11 @@ type errorDataReader struct {
 
 func (r *errorDataReader) ReadDataLine() ([]byte, error) {
 	b, err := r.SSEDataReader.ReadDataLine()
+	if err == io.EOF && r.SawDoneMarker() && r.evidence.finished && !r.evidence.invalid && r.verified != nil {
+		r.verified.Store(r.evidence.input)
+	}
 	if err == nil {
+		r.evidence.observe(b)
 		var v signatureErrorEnvelope
 		if json.Unmarshal(b, &v) == nil {
 			r.signatures.observe(v)

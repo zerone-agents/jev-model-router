@@ -153,3 +153,29 @@ func TestUpwardFactorDrift(t *testing.T) {
 		t.Fatal("retained factor after sustained overestimation worse than base")
 	}
 }
+
+func TestResetRetainsIncompleteQueries(t *testing.T) {
+	b := NewBook(256000, Base)
+	now := time.Now()
+	o := sample(0, 240000)
+	o.Leaf.Profile = "tools"
+	short := o
+	short.Leaf.Bucket = "short"
+	short.Input, short.Actual = 2000, 2200
+	b.Add(now, short)
+	for i := range MaxTurns + 1 {
+		o.Turn = fmt.Sprintf("long-%d", i)
+		b.Add(now, o)
+	}
+	for i := 1; i <= 29; i++ {
+		o = sample(i, 240000)
+		o.Leaf.Profile = "tools"
+		b.Add(now, o)
+	}
+	b.Reset(Scope{Profile: "text"})
+	for _, s := range []Scope{{}, {Profile: "tools"}} {
+		if len(b.Ratios(s)) != 29 || !b.Nodes[s.Key()].Queries["0"].Incomplete {
+			t.Errorf("%v restored incomplete query", s)
+		}
+	}
+}

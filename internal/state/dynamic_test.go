@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -263,4 +264,68 @@ func TestPromptEditKeepsPinnedCandidates(t *testing.T) {
 		t.Fatal("expected configuration change")
 	}
 	check()
+}
+
+func TestResetPreservesSiblingWindow(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cfg, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := routing.Target{Provider: routing.Provider{ID: "p", BaseURL: "https://example.com/v1", SecretRef: "env:KEY"}, Model: routing.Model{ID: "a", ProviderID: "p", UpstreamName: "a", Description: "text", Location: "cloud", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 256000}}}
+	cfg.Models = []routing.Model{target.Model}
+	cfg.Providers = []routing.Provider{target.Provider}
+	key := routing.CalibrationKey(target, routing.ContextEstimatorVersion)
+	book := cal.NewBook(256000, cal.Base)
+	now := time.Now()
+	leaf := cal.Leaf(210000, true, []string{"tool_calls"})
+	tools := cal.Scope{Profile: "tools"}
+	add := func(b *cal.Book, i int) {
+		id := strconv.Itoa(i)
+		b.Add(now, cal.Observation{Query: id, Turn: id, Leaf: leaf, Measurement: cal.Measurement{Input: 210000, Actual: 240000, Reserve: 4000}})
+	}
+	for i := range 990 {
+		add(book, i)
+	}
+	book.Leaves[leaf.Key()].Pairs[1] = cal.Pair{LastFreeze: 990}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = save(ctx, tx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = persistBook(ctx, tx, key, book, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	s.StartCalibration(true)
+	reset := management.Call{CapabilityID: "calibration.reset", Input: []byte(`{"model_id":"a","profile":"text"}`), ExpectedVersion: &cfg.Version, IdempotencyKey: "reset-text"}
+	if _, err = s.Apply(ctx, "settings", reset, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.StopCalibration()
+	restored := s.StartCalibration(true).View().Data[key]
+	defer s.StopCalibration()
+	if restored == nil {
+		t.Fatal("missing restored book")
+	}
+	if n := restored.Nodes[tools.Key()]; n.Count != 990 || len(n.Order) != cal.Window {
+		t.Fatal(n.Count, len(n.Order))
+	}
+	next := restored.Clone()
+	for i := 990; i < 1010; i++ {
+		add(next, i)
+	}
+	if pair := next.Leaves[leaf.Key()].Pairs[1]; pair.LastFreeze != 1010 {
+		t.Fatalf("next validation delayed: %+v", pair)
+	}
 }

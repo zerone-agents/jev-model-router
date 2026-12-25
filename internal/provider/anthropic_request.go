@@ -28,8 +28,8 @@ func (p *PreparedMessages) ForAttempt(t routing.Target) *PreparedMessages {
 
 // VerifiedInput is called after JSON completion or the final stream read.
 func (p *PreparedMessages) VerifiedInput(input int64) int64 {
-	if e := p.evidence; e != nil && (e.invalid || e.input != input) {
-		return 0
+	if e := p.evidence; e != nil {
+		return e.verified(input)
 	}
 	return input
 }

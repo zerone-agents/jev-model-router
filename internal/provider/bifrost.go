@@ -165,7 +165,7 @@ func (g *bifrostGenerator) stream(ctx context.Context, t routing.Target, r routi
 	}
 	record := failurecapture.BeginNative(bc, nil)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawRequest, true)
-	captureStreamErrors(bc, record)
+	wire := captureStreamErrors(bc, record)
 	ch, fail := client.ChatCompletionStreamRequest(bc, req)
 	if fail != nil {
 		recordSDKFailure(record, fail)
@@ -174,7 +174,7 @@ func (g *bifrostGenerator) stream(ctx context.Context, t routing.Target, r routi
 		release()
 		return nil, err
 	}
-	return &stream{ctx: bc, ch: ch, release: release, record: record}, nil
+	return &stream{evidence: chatEvidence{wire: wire}, ctx: bc, ch: ch, release: release, record: record}, nil
 }
 
 type stream struct {
@@ -217,13 +217,11 @@ func (s *stream) Next(ctx context.Context) (routing.Event, error) {
 			recordSDKRequest(s.record, chunk.BifrostChatResponse.ExtraFields.RawRequest)
 			failurecapture.RecordSDKHeaders(s.record, chunk.BifrostChatResponse.ExtraFields.ProviderResponseHeaders)
 		}
-		s.evidence.observe(chunk.BifrostChatResponse.ExtraFields.RawResponse)
 		s.reportedUsage = s.reportedUsage || hasReportedUsage(chunk.BifrostChatResponse.ExtraFields.RawResponse)
 		if err := s.toolIndexes.normalize(chunk.BifrostChatResponse); err != nil {
 			return routing.Event{}, err
 		}
 		out, e := completion(chunk.BifrostChatResponse)
-		s.evidence.mark(out.Usage)
 		if !s.reportedUsage {
 			out.Usage = nil
 		}
@@ -488,3 +486,5 @@ func recordSDKFailure(record func(int, string, []byte, string), fail *schemas.Bi
 		record(0, "parsed_error_type", []byte(*fail.Error.Type), "")
 	}
 }
+
+func (s *stream) VerifiedInput(input int64) int64 { return s.evidence.verified(input) }

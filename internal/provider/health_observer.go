@@ -140,3 +140,10 @@ func (s *observedChat) CloseWithCause(cause error) error {
 	s.done(context.Background(), cause)
 	return s.source.Close()
 }
+
+func (s *observedChat) VerifiedInput(input int64) int64 {
+	if v, ok := s.source.(interface{ VerifiedInput(int64) int64 }); ok {
+		return v.VerifiedInput(input)
+	}
+	return input
+}

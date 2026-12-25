@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"io"
 	"net/http"
 	"strings"
-	"unicode"
 
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
@@ -63,7 +62,9 @@ func (j *jev) Classify(ctx context.Context, config routing.DecisionConfig, promp
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return result, routing.Fail("upstream_error", "privacy classification failed")
 	}
-	if decodeErr != nil || rejectDuplicateJSONKeys(b) != nil {
+	// Ambiguous object keys must never turn a conflicting classification into a
+	// non-sensitive result. Inspect keys before trusting the decoded answer.
+	if decodeErr != nil || jsoncheck.RejectDuplicateKeys(b) != nil {
 		return result, routing.Fail("invalid_decision", "invalid privacy classification")
 	}
 	a, ok := envelope.Answers["privacy"]
@@ -77,61 +78,6 @@ func (j *jev) Classify(ctx context.Context, config routing.DecisionConfig, promp
 		return result, routing.Fail("invalid_decision", "invalid privacy classification")
 	}
 	return result, nil
-}
-
-// Ambiguous object keys must never turn a conflicting classification into a
-// non-sensitive result. Inspect keys before trusting the decoded answer.
-func rejectDuplicateJSONKeys(raw []byte) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	var visit func() error
-	visit = func() error {
-		token, err := d.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := token.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for d.More() {
-				key, err := d.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := key.(string)
-				name = strings.Map(func(r rune) rune {
-					for {
-						next := unicode.SimpleFold(r)
-						if next <= r {
-							return next
-						}
-						r = next
-					}
-				}, name)
-				if !ok || seen[name] {
-					return fmt.Errorf("duplicate or invalid JSON key")
-				}
-				seen[name] = true
-				if err := visit(); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for d.More() {
-				if err := visit(); err != nil {
-					return err
-				}
-			}
-		default:
-			return fmt.Errorf("invalid JSON delimiter")
-		}
-		_, err = d.Token()
-		return err
-	}
-	return visit()
 }
 
 // The currently supported local classifiers accept text only; never fetch media.

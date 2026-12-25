@@ -322,10 +322,11 @@ func TestConvertedUsageAndChatFinishEvidence(t *testing.T) {
 	const good = `{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}`
 	const bad = `{"prompt_tokens":1111,"completion_tokens":123,"total_tokens":1112}`
 	const changed = `{"prompt_tokens":2222,"completion_tokens":1,"total_tokens":2223}`
-	for _, tc := range []struct {
+	type sample struct {
 		name, path, reason, first, tail string
 		want                            int
-	}{
+	}
+	cases := []sample{
 		{"messages-json-invalid", "messages", "", "", bad, 0},
 		{"messages-json-valid", "messages", "", "", good, 1},
 		{"messages-sse-invalid", "messages", "stop", "", bad, 0},
@@ -335,11 +336,39 @@ func TestConvertedUsageAndChatFinishEvidence(t *testing.T) {
 		{"chat-sse-incomplete", "chat/completions", "incomplete", "", good, 0},
 		{"chat-sse-empty", "chat/completions", "", "null", good, 0},
 		{"chat-sse-valid", "chat/completions", "stop", "", good, 1},
-	} {
+	}
+	const dup = `{"prompt_tokens":2222,"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112}`
+	cached := func(k string, n int) string {
+		return fmt.Sprintf(`{"prompt_tokens":1111,"completion_tokens":1,"total_tokens":1112,"prompt_tokens_details":{"%s":%d}}`, k, n)
+	}
+	for _, path := range []string{"messages", "chat/completions"} {
+		for _, tc := range []sample{
+			{"duplicate-json", path, "", "", dup, 0},
+			{"duplicate-sse", path, "stop", "", dup, 0},
+			{"cache-conflict-sse", path, "stop", cached("cached_tokens", 200), cached("cached_tokens", 700), 0},
+			{"cache-overflow-sse", path, "stop", cached("cached_tokens", 200), cached("cache_write_tokens", 1000), 0},
+			{"cache-reverse-sse", path, "stop", cached("cache_write_tokens", 1000), cached("cached_tokens", 200), 0},
+			{"cache-match-sse", path, "stop", cached("cached_tokens", 200), cached("cached_read_tokens", 200), 1},
+			{"failed-sse", path, "stop", "", good, 0},
+			{"truncated-sse", path, "stop", "", good, 0},
+			{"native-conflict", path, "", "", `"cache_creation_input_tokens":2,`, 0},
+			{"native-missing", path, "", "", "", 0},
+			{"native-match", path, "", "", `"cache_creation_input_tokens":3000,`, 1},
+		} {
+			tc.name = path + "-" + tc.name
+			cases = append(cases, tc)
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			i := newInstance(t)
 			stream := strings.Contains(tc.name, "sse")
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if strings.Contains(tc.name, "native-") {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"id":"msg_1","type":"message","role":"assistant","model":"alpha","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1111,"output_tokens":1,%s"cache_creation":{"ephemeral_5m_input_tokens":3000,"ephemeral_1h_input_tokens":0}}}`, tc.tail)
+					return
+				}
 				if !stream {
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprintf(w, `{"id":"c","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":%s}`, tc.tail)
@@ -350,16 +379,34 @@ func TestConvertedUsageAndChatFinishEvidence(t *testing.T) {
 				if first == "" {
 					first = "null"
 				}
-				fmt.Fprintf(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":%q}],"usage":%s}
+				if strings.HasSuffix(tc.name, "failed-sse") {
+					fmt.Fprint(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":null}]}
 
-data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[],"usage":%s}
+data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"error"}]}
 
-data: [DONE]
+data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
-`, tc.reason, first, tc.tail)
+`)
+				} else {
+					fmt.Fprintf(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":%q}],"usage":%s}
+
+`, tc.reason, first)
+				}
+				fmt.Fprintf(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[],"usage":%s}
+
+`, tc.tail)
+				if strings.HasSuffix(tc.name, "truncated-sse") {
+					fmt.Fprint(w, `data: {"choices":[],"usage":{"prompt_tokens":222`)
+					return
+				}
+				fmt.Fprint(w, "data: [DONE]\n\n")
 			}))
 			defer up.Close()
-			i.put("providers.put", map[string]any{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+			provider := map[string]any{"id": "p", "base_url": up.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"}
+			if strings.Contains(tc.name, "native-") {
+				provider["protocol"] = "anthropic"
+			}
+			i.put("providers.put", provider)
 			i.put("models.put", model("alpha", true))
 			req, err := http.NewRequest("POST", i.server.URL+"/v1/"+tc.path, strings.NewReader(fmt.Sprintf(`{"model":"auto","stream":%t,"max_tokens":100,"messages":[{"role":"user","content":%q}]}`, stream, strings.Repeat("a", 5000))))
 			if err != nil {
@@ -382,6 +429,18 @@ data: [DONE]
 			i.server.Close()
 			i.close()
 			i.start()
+			records := i.call("records.list", map[string]any{}, 0, "")
+			var listed struct{ Records []routing.Record }
+			if !records.OK || json.Unmarshal(records.Data, &listed) != nil || len(listed.Records) != 1 || len(listed.Records[0].Attempts) != 1 {
+				t.Fatal("missing attempt")
+			}
+			wantInput := int64(tc.want * 1111)
+			if strings.HasSuffix(tc.name, "native-match") {
+				wantInput = 4111
+			}
+			if usage := listed.Records[0].Attempts[0].ContextUsage; usage == nil || usage.Actual != wantInput {
+				t.Fatalf("usage=%+v want input=%d", usage, wantInput)
+			}
 			result := i.call("calibration.get", map[string]any{"model_id": "alpha"}, 0, "")
 			var data struct{ Queries int }
 			if !result.OK || json.Unmarshal(result.Data, &data) != nil || data.Queries != tc.want {

@@ -31,7 +31,6 @@ const maxMessagesStreamBytes int64 = 16 << 20
 const maxMessagesStreamFrames = 65536
 
 type messagesStream struct {
-	evidence    *chatEvidence
 	toolIndexes toolCallIndexes
 	ctx         *schemas.BifrostContext
 	ch          chan *schemas.BifrostStreamChunk
@@ -80,7 +79,10 @@ func (g *bifrostGenerator) streamMessages(ctx context.Context, t routing.Target,
 		release()
 		return nil, err
 	}
-	captureStreamErrors(bc)
+	wire := captureStreamErrors(bc)
+	if p.evidence != nil {
+		p.evidence.wire = wire
+	}
 	ch, failure := client.ChatCompletionStreamRequest(bc, r)
 	if failure != nil {
 		err := providerError(bc, failure)
@@ -88,7 +90,7 @@ func (g *bifrostGenerator) streamMessages(ctx context.Context, t routing.Target,
 		release()
 		return nil, err
 	}
-	return &messagesStream{evidence: p.evidence, ctx: bc, ch: ch, state: schemas.AcquireChatToResponsesStreamState(), release: release, model: t.Model.ID, stops: p.stops, tools: map[int]*toolFragments{}, byteLimit: maxMessagesStreamBytes}, nil
+	return &messagesStream{ctx: bc, ch: ch, state: schemas.AcquireChatToResponsesStreamState(), release: release, model: t.Model.ID, stops: p.stops, tools: map[int]*toolFragments{}, byteLimit: maxMessagesStreamBytes}, nil
 }
 func (s *messagesStream) Close() error {
 	s.once.Do(func() { s.ctx.Cancel(); schemas.ReleaseChatToResponsesStreamState(s.state); s.release() })
@@ -162,9 +164,6 @@ func (s *messagesStream) Next(ctx context.Context) (MessageEvent, error) {
 		}
 		if captured, ok := r.ExtraFields.RawResponse.(string); ok && int64(len(captured)) > s.byteLimit {
 			return MessageEvent{}, routing.Fail("upstream_error", "Messages stream exceeds response byte limit")
-		}
-		if s.evidence != nil {
-			s.evidence.observe(r.ExtraFields.RawResponse)
 		}
 		usage, err := reportedMessagesUsage(r.ExtraFields.RawResponse)
 		if err != nil {

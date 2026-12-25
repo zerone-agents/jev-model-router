@@ -83,6 +83,10 @@ func executeChat(ctx context.Context, execution *inference.Request, executor *ro
 		}
 		stream := &diagnosticChat{EventStream: replay, r: execution}
 		err := output.stream(streamCtx, stream, plan)
-		return inference.AttemptResult{Err: err, Committed: true, InputTokens: stream.usage.input}
+		input := stream.usage.input
+		if v, ok := source.(interface{ VerifiedInput(int64) int64 }); ok && err == nil {
+			input = v.VerifiedInput(input)
+		}
+		return inference.AttemptResult{Err: err, Committed: true, InputTokens: input}
 	})
 }

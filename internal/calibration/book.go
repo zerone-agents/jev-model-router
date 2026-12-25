@@ -39,18 +39,23 @@ func (n *Node) remove(id string) {
 	n.Order = slices.DeleteFunc(n.Order, func(x string) bool { return x == id })
 }
 
-// record returns whether the turn is new and whether earlier evidence was lost.
-func (n *Node) record(now time.Time, seq uint64, o Observation) (bool, bool) {
+func (n *Node) ensureQuery(now time.Time, seq uint64, id string) *Query {
 	if n.Queries == nil {
 		n.Queries = make(map[string]*Query)
 	}
-	q := n.Queries[o.Query]
+	q := n.Queries[id]
 	if q == nil {
 		q = &Query{First: seq, Created: now, Turns: map[string]Measurement{}}
-		n.Queries[o.Query] = q
-		n.Order = append(n.Order, o.Query)
+		n.Queries[id] = q
+		n.Order = append(n.Order, id)
 		n.Count++
 	}
+	return q
+}
+
+// record returns whether the turn is new and whether earlier evidence was lost.
+func (n *Node) record(now time.Time, seq uint64, o Observation) (bool, bool) {
+	q := n.ensureQuery(now, seq, o.Query)
 	if _, ok := q.Turns[o.Turn]; ok || q.Incomplete {
 		return false, false
 	}
@@ -379,7 +384,7 @@ func (b *Book) manual(leaf Scope) int64 {
 	}
 	return b.Manual
 }
-func (b *Book) rebuildParents() {
+func (b *Book) rebuildParents(reset Scope) {
 	type row struct {
 		q    *Query
 		id   string
@@ -395,15 +400,25 @@ func (b *Book) rebuildParents() {
 	}
 	delete(b.Nodes, Scope{}.Key())
 	for _, profile := range []string{"text", "tools"} {
-		delete(b.Nodes, Scope{Profile: profile}.Key())
+		if reset.Profile == "" || reset.Profile == profile {
+			delete(b.Nodes, Scope{Profile: profile}.Key())
+		}
 	}
 	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.q.First, b.q.First) })
 	for _, r := range rows {
 		for _, scope := range []Scope{{}, {Profile: r.leaf.Profile}} {
+			if scope.Profile != "" && reset.Profile != "" && scope.Profile != reset.Profile {
+				continue
+			}
 			n := b.Nodes[scope.Key()]
 			if n == nil {
 				n = &Node{}
 				b.Nodes[scope.Key()] = n
+			}
+			if r.q.Incomplete {
+				// A surviving sibling may have replayed a partial vote for this Query.
+				q := n.ensureQuery(r.q.Created, r.q.First, r.id)
+				*q = Query{First: q.First, Created: q.Created, Incomplete: true}
 			}
 			for id, m := range r.q.Turns {
 				n.record(r.q.Created, r.q.First, Observation{Query: r.id, Turn: id, Measurement: m})

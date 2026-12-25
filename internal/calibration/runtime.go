@@ -218,7 +218,7 @@ func (b *Book) Reset(scope Scope) {
 		}
 
 	}
-	b.rebuildParents()
+	b.rebuildParents(scope)
 }
 func (b *Book) Revalidate(limit, manual int64) {
 	if b.Limit == limit && b.Manual == manual {

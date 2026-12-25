@@ -42,3 +42,19 @@ func TestMessagesUsagePartitions(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheCreationAcrossFrames(t *testing.T) {
+	var u usageCounter
+	u.messages([]byte(`{"message":{"usage":{"input_tokens":1111,"cache_creation":{"ephemeral_5m_input_tokens":3000}}}}`))
+	if u.input != 0 {
+		t.Fatal("missing total")
+	}
+	u.messages([]byte(`{"usage":{"cache_creation_input_tokens":3000,"cache_creation":{"ephemeral_1h_input_tokens":0}}}`))
+	if u.input != 4111 {
+		t.Fatal(u.input)
+	}
+	u.messages([]byte(`{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":2999,"ephemeral_1h_input_tokens":1}}}`))
+	if u.input != 0 {
+		t.Fatal("conflicting partitions")
+	}
+}
