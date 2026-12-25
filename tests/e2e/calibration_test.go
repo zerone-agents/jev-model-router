@@ -600,6 +600,12 @@ func TestCalibrationSSEZeroPlaceholderRegression(t *testing.T) {
 			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
 			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":24,\"total_tokens\":954,\"prompt_tokens_details\":{\"cached_read_tokens\":768,\"cached_tokens\":768,\"cache_write_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":21}}}\n\n" +
 			"data: [DONE]\n\n"
+		stepfunCacheHitSSE = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":1230,\"completion_tokens\":0,\"total_tokens\":1230,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning\":\"We\"}}],\"usage\":{\"prompt_tokens\":1230,\"completion_tokens\":1,\"total_tokens\":1231,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":1}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1230,\"completion_tokens\":21,\"total_tokens\":1251,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":18}}}\n\n" +
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[],\"usage\":{\"cached_tokens\":1024,\"prompt_tokens\":1230,\"completion_tokens\":21,\"total_tokens\":1251,\"prompt_tokens_details\":{\"cached_tokens\":1024},\"completion_tokens_details\":{\"reasoning_tokens\":18}}}\n\n" +
+			"data: [DONE]\n\n"
 		stepfunNoTrailingUsageSSE = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":930,\"completion_tokens\":1,\"total_tokens\":931}}\n\n" +
 			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}}\n\n" +
 			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"step-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
@@ -628,6 +634,8 @@ func TestCalibrationSSEZeroPlaceholderRegression(t *testing.T) {
 	}{
 		{name: "stepfun-chat-sse", path: "chat/completions", body: stepfunSSE, wantInput: 930, wantQueries: 1},
 		{name: "stepfun-messages-sse", path: "messages", body: stepfunSSE, wantInput: 930, wantQueries: 1},
+		{name: "stepfun-chat-sse-cache-hit", path: "chat/completions", body: stepfunCacheHitSSE, wantInput: 1230, wantQueries: 1},
+		{name: "stepfun-messages-sse-cache-hit", path: "messages", body: stepfunCacheHitSSE, wantInput: 1230, wantQueries: 1},
 		{name: "stepfun-messages-sse-zero-mid-no-trailing-usage", path: "messages", body: stepfunNoTrailingUsageSSE, wantInput: 930, wantQueries: 1},
 		{name: "bigmodel-chat-sse", path: "chat/completions", anthropic: true, body: bigmodelSSE, wantInput: 931, wantQueries: 1},
 		{name: "bigmodel-messages-sse", path: "messages", anthropic: true, body: bigmodelSSE, wantInput: 931, wantQueries: 1},
@@ -665,6 +673,9 @@ func TestCalibrationSSEZeroPlaceholderRegression(t *testing.T) {
 			res.Body.Close()
 			if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte("OK")) {
 				t.Fatalf("response %d %.200s", res.StatusCode, body)
+			}
+			if tc.name == "stepfun-messages-sse-cache-hit" && (!bytes.Contains(body, []byte(`"cache_read_input_tokens":1024`)) || !bytes.Contains(body, []byte(`"input_tokens":206`))) {
+				t.Fatalf("expected cache_read_input_tokens=1024 and input_tokens=206 in Messages SSE: %.600s", body)
 			}
 			i.server.Close()
 			i.close()

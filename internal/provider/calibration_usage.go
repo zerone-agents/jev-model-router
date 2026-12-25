@@ -110,16 +110,26 @@ func (e *chatEvidence) observe(raw any) {
 	e.input = *u.Input
 	remaining := e.input
 	for i, keys := range [][2]string{{"cached_tokens", "cached_read_tokens"}, {"cache_write_tokens", "cached_write_tokens"}} {
-		count := e.cache[i]
+		var frameVal *int64
 		for _, key := range keys {
 			if v, ok := u.Details[key]; ok {
 				var n *int64
-				if json.Unmarshal(v, &n) != nil || n == nil || *n < 0 || count != nil && *count != *n {
+				if json.Unmarshal(v, &n) != nil || n == nil || *n < 0 || frameVal != nil && *frameVal != *n {
 					e.invalid = true
 					return
 				}
-				count = n
+				frameVal = n
 			}
+		}
+		count := e.cache[i]
+		if frameVal != nil {
+			// Providers like StepFun report cached_tokens=0 until the final trailing frame.
+			// Allow a single cross-frame promotion from 0 to a positive count within remaining.
+			if count != nil && *count != *frameVal && (*count != 0 || *frameVal <= 0) {
+				e.invalid = true
+				return
+			}
+			count = frameVal
 		}
 		if count != nil {
 			if *count > remaining {
