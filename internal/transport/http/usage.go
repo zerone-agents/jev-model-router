@@ -40,6 +40,10 @@ func (c *usageCounter) chat(u *routing.Usage) {
 		c.add(u.InputTokens)
 	}
 }
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
 func (c *usageCounter) messages(body []byte) {
 	if jsoncheck.RejectDuplicateKeys(body) != nil {
 		c.add(-1)
@@ -59,14 +63,14 @@ func (c *usageCounter) messages(body []byte) {
 		}
 	}
 	var typ string
-	if rawType, ok := env["type"]; ok && !bytes.Equal(bytes.TrimSpace(rawType), []byte("null")) {
+	if rawType, ok := env["type"]; ok && !isJSONNull(rawType) {
 		if json.Unmarshal(rawType, &typ) != nil {
 			c.add(-1)
 			return
 		}
 	}
 	var msgUsage, deltaUsage map[string]json.RawMessage
-	if rawMsg, ok := env["message"]; ok && !bytes.Equal(bytes.TrimSpace(rawMsg), []byte("null")) {
+	if rawMsg, ok := env["message"]; ok && !isJSONNull(rawMsg) {
 		var msg map[string]json.RawMessage
 		if json.Unmarshal(rawMsg, &msg) != nil || msg == nil {
 			c.add(-1)
@@ -78,14 +82,16 @@ func (c *usageCounter) messages(body []byte) {
 				return
 			}
 		}
-		if rawMU, ok := msg["usage"]; ok && !bytes.Equal(bytes.TrimSpace(rawMU), []byte("null")) {
+		if rawMU, ok := msg["usage"]; ok && !isJSONNull(rawMU) {
 			if json.Unmarshal(rawMU, &msgUsage) != nil || msgUsage == nil {
 				c.add(-1)
 				return
 			}
 		}
 	}
-	if rawDU, ok := env["usage"]; ok && !bytes.Equal(bytes.TrimSpace(rawDU), []byte("null")) {
+	hasTopLevelUsage := false
+	if rawDU, ok := env["usage"]; ok && !isJSONNull(rawDU) {
+		hasTopLevelUsage = true
 		if json.Unmarshal(rawDU, &deltaUsage) != nil || deltaUsage == nil {
 			c.add(-1)
 			return
@@ -95,7 +101,7 @@ func (c *usageCounter) messages(body []byte) {
 		return
 	}
 	if typ == "message_start" {
-		if c.seenStart || c.seenUsage || len(deltaUsage) > 0 {
+		if c.seenStart || c.seenUsage || hasTopLevelUsage {
 			c.add(-1)
 			return
 		}
@@ -103,6 +109,10 @@ func (c *usageCounter) messages(body []byte) {
 		if len(msgUsage) > 0 && provider.IsZeroAnthropicStartUsage(msgUsage) {
 			c.startPlaceholder = true
 		}
+	}
+	if typ == "message_delta" && len(msgUsage) > 0 {
+		c.add(-1)
+		return
 	}
 	if len(msgUsage) > 0 || len(deltaUsage) > 0 {
 		c.seenUsage = true

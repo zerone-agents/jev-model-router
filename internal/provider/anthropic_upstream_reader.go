@@ -201,12 +201,13 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 			return nativeError(502)
 		}
 		s.body = *event.Message
-		if hasNonNullTopLevelUsage(raw) {
+		startConflict, startPlaceholder := inspectAnthropicStartUsage(raw)
+		if startConflict {
 			s.usageConflict = true
 		}
 		if s.usageConflict && s.body.Usage != nil {
 			s.body.Usage.conflict = true
-		} else if !s.usageConflict && isZeroAnthropicStartPlaceholderRaw(raw) {
+		} else if !s.usageConflict && startPlaceholder {
 			s.startUsagePlaceholder = true
 		}
 		s.started = true
@@ -349,7 +350,7 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 				s.body.Usage = &nativeUsage{}
 			}
 			a, b := s.body.Usage, event.Usage
-			if s.usageConflict || b.conflict {
+			if s.usageConflict || b.conflict || hasNullDeltaPartition(raw) {
 				a.conflict = true
 			}
 			// BigModel emits an all-zero placeholder usage in message_start and reports
@@ -427,40 +428,64 @@ func IsZeroAnthropicStartUsage(u map[string]json.RawMessage) bool {
 	return true
 }
 
-func hasNonNullTopLevelUsage(eventRaw []byte) bool {
+func hasNullDeltaPartition(eventRaw []byte) bool {
 	var env map[string]json.RawMessage
 	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
 		return false
 	}
-	topUsage, ok := env["usage"]
-	return ok && !bytes.Equal(bytes.TrimSpace(topUsage), []byte("null"))
-}
-
-func isZeroAnthropicStartPlaceholderRaw(eventRaw []byte) bool {
-	var env map[string]json.RawMessage
-	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
-		return false
-	}
-	if topUsage, ok := env["usage"]; ok && !bytes.Equal(bytes.TrimSpace(topUsage), []byte("null")) {
-		return false
-	}
-	msgRaw, ok := env["message"]
-	if !ok {
-		return false
-	}
-	var msg map[string]json.RawMessage
-	if json.Unmarshal(msgRaw, &msg) != nil || msg == nil {
-		return false
-	}
-	usageRaw, ok := msg["usage"]
-	if !ok {
+	usageRaw, ok := env["usage"]
+	if !ok || bytes.Equal(bytes.TrimSpace(usageRaw), []byte("null")) {
 		return false
 	}
 	var u map[string]json.RawMessage
 	if json.Unmarshal(usageRaw, &u) != nil || u == nil {
 		return false
 	}
-	return IsZeroAnthropicStartUsage(u)
+	for _, k := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+		if v, ok := u[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectAnthropicStartUsage(eventRaw []byte) (conflict, placeholder bool) {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
+		return false, false
+	}
+	for k := range env {
+		if (k != "type" && strings.EqualFold(k, "type")) ||
+			(k != "message" && strings.EqualFold(k, "message")) ||
+			(k != "usage" && strings.EqualFold(k, "usage")) {
+			return true, false
+		}
+	}
+	if topUsage, ok := env["usage"]; ok && !bytes.Equal(bytes.TrimSpace(topUsage), []byte("null")) {
+		return true, false
+	}
+	msgRaw, ok := env["message"]
+	if !ok {
+		return false, false
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(msgRaw, &msg) != nil || msg == nil {
+		return false, false
+	}
+	for k := range msg {
+		if k != "usage" && strings.EqualFold(k, "usage") {
+			return true, false
+		}
+	}
+	usageRaw, ok := msg["usage"]
+	if !ok {
+		return false, false
+	}
+	var u map[string]json.RawMessage
+	if json.Unmarshal(usageRaw, &u) != nil || u == nil {
+		return false, false
+	}
+	return false, IsZeroAnthropicStartUsage(u)
 }
 
 func nativeReaderError(e error) error {

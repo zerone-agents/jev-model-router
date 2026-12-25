@@ -272,6 +272,23 @@ func TestMessagesUsageBigModelZeroStart(t *testing.T) {
 				wantInvalid: true,
 			},
 			{
+				name: "start_zero_top_level_empty_usage_object",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}},"usage":{}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"output_tokens":19}}`,
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "delta_carrying_message_usage_rejected",
+				frames: []string{
+					`{"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}`,
+					`{"type":"message_delta","message":{"usage":{"cache_read_input_tokens":1000}}}`,
+					`{"type":"message_delta","usage":{"input_tokens":931,"cache_read_input_tokens":2000}}`,
+				},
+				wantInvalid: true,
+			},
+			{
 				name: "start_zero_case_folded_outer_keys",
 				frames: []string{
 					`{"TYPE":"message_start","MESSAGE":{"USAGE":{"input_tokens":0,"output_tokens":0}}}`,

@@ -499,6 +499,28 @@ func TestNativeBigModelZeroStartUsage(t *testing.T) {
 					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
 					nativeFrame("message_stop", `{"type":"message_stop"}`),
 			},
+			{
+				name: "start_zero_top_level_empty_usage_object",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}},"usage":{}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_zero_case_folded_top_level_usage",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}},"USAGE":{"input_tokens":500}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "delta_null_input_tokens_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":null,"output_tokens":5}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				events, err := collectNative(t, tc.body)
