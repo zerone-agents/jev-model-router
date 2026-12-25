@@ -108,6 +108,9 @@ func ExplicitEffort(r Request) string {
 }
 
 func WithEffectiveEffort(r Request, effort string) Request {
+	if r.Model == "auto" {
+		r = RequestWithoutEffort(r)
+	}
 	if effort == "" {
 		return r
 	}

@@ -129,6 +129,9 @@ func TestReasoningThroughRouterAndInspection(t *testing.T) {
 					var got, want any
 					_ = json.Unmarshal(wire[key], &got)
 					_ = json.Unmarshal(original[key], &want)
+					if model == "auto" && key == "reasoning_effort" {
+						want = nil // selected external model has no declared reasoning levels
+					}
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("%s: got %v want %v", key, got, want)
 					}

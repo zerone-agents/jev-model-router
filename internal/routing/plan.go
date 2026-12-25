@@ -63,7 +63,10 @@ func (p *Planner) PlanPreparedWithEstimate(ctx context.Context, s Snapshot, r Re
 }
 
 func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Target) error, prepared bool, preparedEstimate PreparedEstimate, options PlanOptions) (result Plan, retErr error) {
-	result = Plan{ConfigVersion: s.Version, CandidateIDs: []string{}, EffectiveEffort: ExplicitEffort(r)}
+	result = Plan{ConfigVersion: s.Version, CandidateIDs: []string{}}
+	if r.Model != "auto" {
+		result.EffectiveEffort = ExplicitEffort(r)
+	}
 	// Every privacy-enabled planning path must pass through the shared gate.
 	if s.Privacy.Enabled && !options.PrivacyChecked {
 		return result, Fail("config_missing", "privacy classification was not performed")

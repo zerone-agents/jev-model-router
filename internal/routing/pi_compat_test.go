@@ -34,13 +34,12 @@ func TestStoreFieldCompatibility(t *testing.T) {
 }
 
 func TestAutoEffortCeilingForPiDefault(t *testing.T) {
-	s, r := planFixture()
+	s, _ := planFixture()
 	s.Models[0].Capabilities.Reasoning = []ReasoningCombination{{Effort: "low"}, {Effort: "medium"}, {Effort: "high"}}
-	var parsed Request
-	if err := json.Unmarshal([]byte(`{"model":"auto","messages":[{"role":"user","content":"hi"}],"store":false,"reasoning_effort":"medium"}`), &parsed); err != nil {
+	var r Request
+	if err := json.Unmarshal([]byte(`{"model":"auto","messages":[{"role":"user","content":"hi"}],"store":false,"reasoning_effort":"medium"}`), &r); err != nil {
 		t.Fatal(err)
 	}
-	r = parsed
 	if err := ValidateRequest(r); err != nil {
 		t.Fatal(err)
 	}
@@ -66,5 +65,18 @@ func TestAutoEffortCeilingForPiDefault(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("decider calls = %d", calls)
+	}
+
+	// A selected model without declared effort levels must not inherit the ceiling.
+	s.Models = s.Models[:1]
+	s.Models[0].Capabilities.Reasoning = nil
+	p.Decider = nil
+	plan, err = p.Plan(context.Background(), s, r)
+	if err != nil || plan.EffectiveEffort != "" {
+		t.Fatalf("unconfigured model: effort=%q err=%v", plan.EffectiveEffort, err)
+	}
+	out := WithEffectiveEffort(r, plan.EffectiveEffort)
+	if out.Options["reasoning_effort"] != nil || r.Options["reasoning_effort"] == nil {
+		t.Fatalf("ceiling leaked to unconfigured model or mutated caller: %v", out.Options)
 	}
 }
