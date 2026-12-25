@@ -330,3 +330,141 @@ func TestChatEvidenceStepFunZeroPlaceholder(t *testing.T) {
 		}
 	})
 }
+
+func TestChatEvidenceCacheZeroToPositive(t *testing.T) {
+	t.Run("positive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			want   int64
+			frames []string
+		}{
+			{
+				name: "stepfun_cache_hit_trailing_frame",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","object":"chat.completion.chunk","created":1,"model":"step-5","choices":[{"index":0,"delta":{"role":"assistant","content":""}}],"usage":{"prompt_tokens":1230,"completion_tokens":0,"total_tokens":1230,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}`,
+					`{"id":"c","object":"chat.completion.chunk","created":1,"model":"step-5","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"We"}}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":1}}}`,
+					`{"id":"c","object":"chat.completion.chunk","created":1,"model":"step-5","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}`,
+					`{"id":"c","object":"chat.completion.chunk","created":1,"model":"step-5","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":21,"total_tokens":1251,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":18}}}`,
+					`{"id":"c","object":"chat.completion.chunk","created":1,"model":"step-5","choices":[],"usage":{"cached_tokens":1024,"prompt_tokens":1230,"completion_tokens":21,"total_tokens":1251,"prompt_tokens_details":{"cached_tokens":1024},"completion_tokens_details":{"reasoning_tokens":18}}}`,
+				},
+			},
+			{
+				name: "cache_write_zero_to_positive_within_limit",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":5,"total_tokens":1235,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":5,"total_tokens":1235,"prompt_tokens_details":{"cached_tokens":1024,"cache_write_tokens":206}}}`,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var e chatEvidence
+				for _, f := range tc.frames {
+					e.observe(f)
+				}
+				if e.invalid || !e.finished || e.verified(tc.want) != tc.want {
+					t.Fatalf("invalid=%v finished=%v input=%d verified=%d want=%d", e.invalid, e.finished, e.input, e.verified(tc.want), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("negative", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			want   int64
+			frames []string
+		}{
+			{
+				name: "same_frame_alias_conflict_read",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0,"cached_read_tokens":1024}}}`,
+				},
+			},
+			{
+				name: "same_frame_alias_conflict_write",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cache_write_tokens":0,"cached_write_tokens":100}}}`,
+				},
+			},
+			{
+				name: "positive_to_zero_regression",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":1024}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0}}}`,
+				},
+			},
+			{
+				name: "nonzero_conflict_200_to_700",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":200}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":700}}}`,
+				},
+			},
+			{
+				name: "double_bump_0_to_1024_to_2048",
+				want: 3000,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{"content":""}}],"usage":{"prompt_tokens":3000,"completion_tokens":1,"total_tokens":3001,"prompt_tokens_details":{"cached_tokens":0}}}`,
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3000,"completion_tokens":2,"total_tokens":3002,"prompt_tokens_details":{"cached_tokens":1024}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":3000,"completion_tokens":2,"total_tokens":3002,"prompt_tokens_details":{"cached_tokens":2048}}}`,
+				},
+			},
+			{
+				name: "multi_partition_sum_exceeds_prompt",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":300}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":1024,"cache_write_tokens":300}}}`,
+				},
+			},
+			{
+				name: "zero_to_negative",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":-1}}}`,
+				},
+			},
+			{
+				name: "zero_to_null",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":null}}}`,
+				},
+			},
+			{
+				name: "zero_to_positive_with_duplicate_keys",
+				want: 1230,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0,"cached_tokens":1024}}}`,
+				},
+			},
+			{
+				name: "zero_to_positive_with_prompt_change",
+				want: 1231,
+				frames: []string{
+					`{"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1230,"completion_tokens":1,"total_tokens":1231,"prompt_tokens_details":{"cached_tokens":0}}}`,
+					`{"id":"c","choices":[],"usage":{"prompt_tokens":1231,"completion_tokens":1,"total_tokens":1232,"prompt_tokens_details":{"cached_tokens":1024}}}`,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var e chatEvidence
+				for _, f := range tc.frames {
+					e.observe(f)
+				}
+				if !e.invalid || e.verified(tc.want) != 0 {
+					t.Fatalf("invalid=%v verified=%d want invalid=true verified=0", e.invalid, e.verified(tc.want))
+				}
+			})
+		}
+	})
+}
