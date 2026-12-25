@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"math"
@@ -19,6 +20,45 @@ type chatEvidence struct {
 	invalid  bool
 }
 
+func isZeroChatUsagePlaceholder(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return false
+	}
+	prompt, ok := fields["prompt_tokens"]
+	if !ok || !isJSONZeroInt(prompt) {
+		return false
+	}
+	for k, v := range fields {
+		switch k {
+		case "prompt_tokens", "completion_tokens", "total_tokens":
+			if !isJSONZeroInt(v) {
+				return false
+			}
+		case "prompt_tokens_details", "completion_tokens_details":
+			var details map[string]json.RawMessage
+			if json.Unmarshal(v, &details) != nil || details == nil {
+				return false
+			}
+			for _, dv := range details {
+				if !isJSONZeroInt(dv) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isJSONZeroInt(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("0"))
+}
+
 func (e *chatEvidence) observe(raw any) {
 	if e.invalid {
 		return
@@ -29,19 +69,16 @@ func (e *chatEvidence) observe(raw any) {
 			Finish *string `json:"finish_reason"`
 		} `json:"choices"`
 
-		Usage *struct {
-			Input   *int64                     `json:"prompt_tokens"`
-			Output  *int64                     `json:"completion_tokens"`
-			Total   *int64                     `json:"total_tokens"`
-			Details map[string]json.RawMessage `json:"prompt_tokens_details"`
-		}
+		UsageRaw json.RawMessage `json:"usage"`
 	}
 	if jsoncheck.RejectDuplicateKeys(rawFrame) != nil || json.Unmarshal(rawFrame, &frame) != nil {
 		e.invalid = true
 		return
 	}
+	hasFinish := false
 	for _, choice := range frame.Choices {
 		if choice.Finish != nil {
+			hasFinish = true
 			switch *choice.Finish {
 			case "stop", "length", "tool_calls", "function_call":
 				e.finished = true
@@ -50,8 +87,20 @@ func (e *chatEvidence) observe(raw any) {
 			}
 		}
 	}
-	u := frame.Usage
-	if u == nil {
+	if e.invalid || len(frame.UsageRaw) == 0 || string(frame.UsageRaw) == "null" {
+		return
+	}
+	if !e.finished && !hasFinish && isZeroChatUsagePlaceholder(frame.UsageRaw) {
+		return
+	}
+	var u *struct {
+		Input   *int64                     `json:"prompt_tokens"`
+		Output  *int64                     `json:"completion_tokens"`
+		Total   *int64                     `json:"total_tokens"`
+		Details map[string]json.RawMessage `json:"prompt_tokens_details"`
+	}
+	if json.Unmarshal(frame.UsageRaw, &u) != nil || u == nil {
+		e.invalid = true
 		return
 	}
 	if u.Input == nil || u.Output == nil || u.Total == nil || *u.Input <= 0 || *u.Output < 0 || *u.Input > math.MaxInt64-*u.Output || *u.Total != *u.Input+*u.Output || e.input != 0 && e.input != *u.Input {

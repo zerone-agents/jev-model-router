@@ -169,7 +169,7 @@ func (s *messagesStream) Next(ctx context.Context) (MessageEvent, error) {
 		if err != nil {
 			return MessageEvent{}, err
 		}
-		if usage != nil {
+		if usage != nil && (s.usage == nil || s.finish != nil || !isIntermediateZeroChatUsageFrame(r.ExtraFields.RawResponse)) {
 			s.usage = usage
 		}
 		matched, err := reportedMessagesStop(r.ExtraFields.RawResponse)

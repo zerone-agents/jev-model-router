@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
@@ -18,20 +19,21 @@ const nativeFrameLimit = 1024 * 1024
 // The reader is the sole body consumer. State is shared only with this request's
 // output wrapper; snapshots are taken after the SDK channel has closed.
 type anthropicUpstreamValidation struct {
-	secret            string
-	mu                sync.Mutex
-	terminalVerified  bool
-	usageConflict     bool
-	failure           error
-	body              nativeResponse
-	started           bool
-	open              int
-	stopped           bool
-	tools             bool
-	signatureOptional bool
-	ids               map[string]bool
-	serverCalls       map[string]bool
-	argument          strings.Builder
+	secret                string
+	mu                    sync.Mutex
+	terminalVerified      bool
+	usageConflict         bool
+	startUsagePlaceholder bool
+	failure               error
+	body                  nativeResponse
+	started               bool
+	open                  int
+	stopped               bool
+	tools                 bool
+	signatureOptional     bool
+	ids                   map[string]bool
+	serverCalls           map[string]bool
+	argument              strings.Builder
 }
 type nativeBoundedReader struct {
 	reader    io.Reader
@@ -199,8 +201,14 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 			return nativeError(502)
 		}
 		s.body = *event.Message
+		startConflict, startPlaceholder := inspectAnthropicStartUsage(raw)
+		if startConflict {
+			s.usageConflict = true
+		}
 		if s.usageConflict && s.body.Usage != nil {
 			s.body.Usage.conflict = true
+		} else if !s.usageConflict && startPlaceholder {
+			s.startUsagePlaceholder = true
 		}
 		s.started = true
 		s.open = -1
@@ -342,8 +350,24 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 				s.body.Usage = &nativeUsage{}
 			}
 			a, b := s.body.Usage, event.Usage
-			if s.usageConflict || b.conflict {
+			if s.usageConflict || b.conflict || hasNullDeltaPartition(raw) {
 				a.conflict = true
+			}
+			// BigModel emits an all-zero placeholder usage in message_start and reports
+			// the real input/cache counts in message_delta. Only replace fields actually
+			// provided by the delta so omitted input_tokens (e.g. 100% cache hit or
+			// malformed cache_creation: null) never turns into nil/502.
+			if s.startUsagePlaceholder && (b.Input != nil || b.Read != nil || b.Write != nil) {
+				if b.Input != nil {
+					a.Input = nil
+				}
+				if b.Read != nil {
+					a.Read = nil
+				}
+				if b.Write != nil {
+					a.Write = nil
+				}
+				s.startUsagePlaceholder = false
 			}
 			a.creation.Observe(b.Creation)
 			// Output grows across deltas, but input and cache partitions must agree.
@@ -378,6 +402,90 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 		return nativeError(502)
 	}
 	return nil
+}
+
+// IsZeroAnthropicStartUsage reports whether an Anthropic message_start usage
+// object is a strict canonical all-zero placeholder (no cache_creation, no nulls,
+// no unknown keys, and no -0/float literals).
+func IsZeroAnthropicStartUsage(u map[string]json.RawMessage) bool {
+	if u == nil {
+		return false
+	}
+	rawInput, ok := u["input_tokens"]
+	if !ok || !isJSONZeroInt(rawInput) {
+		return false
+	}
+	for k, v := range u {
+		switch k {
+		case "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens":
+			if !isJSONZeroInt(v) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hasNullDeltaPartition(eventRaw []byte) bool {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
+		return false
+	}
+	usageRaw, ok := env["usage"]
+	if !ok || bytes.Equal(bytes.TrimSpace(usageRaw), []byte("null")) {
+		return false
+	}
+	var u map[string]json.RawMessage
+	if json.Unmarshal(usageRaw, &u) != nil || u == nil {
+		return false
+	}
+	for _, k := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+		if v, ok := u[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectAnthropicStartUsage(eventRaw []byte) (conflict, placeholder bool) {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(eventRaw, &env) != nil || env == nil {
+		return false, false
+	}
+	for k := range env {
+		if (k != "type" && strings.EqualFold(k, "type")) ||
+			(k != "message" && strings.EqualFold(k, "message")) ||
+			(k != "usage" && strings.EqualFold(k, "usage")) {
+			return true, false
+		}
+	}
+	if topUsage, ok := env["usage"]; ok && !bytes.Equal(bytes.TrimSpace(topUsage), []byte("null")) {
+		return true, false
+	}
+	msgRaw, ok := env["message"]
+	if !ok {
+		return false, false
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(msgRaw, &msg) != nil || msg == nil {
+		return false, false
+	}
+	for k := range msg {
+		if k != "usage" && strings.EqualFold(k, "usage") {
+			return true, false
+		}
+	}
+	usageRaw, ok := msg["usage"]
+	if !ok {
+		return false, false
+	}
+	var u map[string]json.RawMessage
+	if json.Unmarshal(usageRaw, &u) != nil || u == nil {
+		return false, false
+	}
+	return false, IsZeroAnthropicStartUsage(u)
 }
 
 func nativeReaderError(e error) error {

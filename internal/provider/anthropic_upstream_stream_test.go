@@ -319,3 +319,231 @@ func TestNativeDuplicateUsageKeysCannotTrainChatSSE(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeBigModelZeroStartUsage(t *testing.T) {
+	t.Run("positive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			body   string
+			input  int64
+			output int64
+		}{
+			{
+				name: "bigmodel_direct_capture_shape",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19,"cache_read_input_tokens":0,"server_tool_use":{"web_search_requests":0},"service_tier":"standard"}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  931,
+				output: 19,
+			},
+			{
+				name: "intermediate_output_only_delta_then_input",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"output_tokens":5}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19,"cache_read_input_tokens":0}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  931,
+				output: 19,
+			},
+			{
+				name: "zero_cache_fields_in_start",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  931,
+				output: 7,
+			},
+			{
+				name: "100pct_cache_hit_omitted_input",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"cache_read_input_tokens":1000,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  1000,
+				output: 19,
+			},
+			{
+				name: "cache_read_zero_omitted_input",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"cache_read_input_tokens":0,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				input:  0,
+				output: 19,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				events, err := collectNative(t, tc.body)
+				if err != nil || len(events) == 0 {
+					t.Fatalf("stream failed: %v", err)
+				}
+				u := events[len(events)-1].Usage
+				if u == nil || u.Unverified || u.InputTokens != tc.input || u.OutputTokens != tc.output || u.TotalTokens != tc.input+tc.output {
+					t.Fatalf("usage=%+v want Input=%d Output=%d Unverified=false", u, tc.input, tc.output)
+				}
+			})
+		}
+	})
+
+	t.Run("negative", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantErr  bool
+			wantZero bool
+		}{
+			{
+				name: "start_100pct_cache_hit_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":1000}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_nonzero_output_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":5}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_nonzero_cache_creation_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":10}}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "two_deltas_conflict_931_then_0",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":931,"output_tokens":10}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "two_deltas_conflict_0_then_931",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":0,"output_tokens":10}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "second_message_start_rejected",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":931,"output_tokens":10}}`) +
+					nativeFrame("message_start", `{"type":"message_start","message":{"id":"m2","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				wantErr: true,
+			},
+			{
+				name: "start_zero_with_duplicate_key",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":999,"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "delta_with_duplicate_key",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":999,"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "only_zero_input_in_entire_stream",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+				wantZero: true,
+			},
+			{
+				name: "cache_creation_null_keeps_200_unverified",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":19,"cache_creation":null}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "cache_creation_empty_keeps_200_unverified",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":19,"cache_creation":{}}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "two_deltas_conflict_931_then_932",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":931,"output_tokens":10}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":932,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_unknown_field_service_tier_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0,"service_tier":"standard"}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_zero_top_level_usage_present",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":0,"output_tokens":0}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_zero_top_level_empty_usage_object",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}},"usage":{}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "start_zero_case_folded_top_level_usage",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}},"USAGE":{"input_tokens":500}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+			{
+				name: "delta_null_input_tokens_conflict",
+				body: nativeFrame("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"glm-5.3-flash","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}`) +
+					nativeText() +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{},"usage":{"input_tokens":null,"output_tokens":5}}`) +
+					nativeFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":931,"output_tokens":19}}`) +
+					nativeFrame("message_stop", `{"type":"message_stop"}`),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				events, err := collectNative(t, tc.body)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatal("expected stream error for second message_start")
+					}
+					return
+				}
+				if err != nil || len(events) == 0 {
+					t.Fatalf("unexpected stream error: %v", err)
+				}
+				u := events[len(events)-1].Usage
+				if tc.wantZero {
+					if u == nil || u.InputTokens != 0 {
+						t.Fatalf("expected InputTokens=0, got %+v", u)
+					}
+					return
+				}
+				if u == nil || !u.Unverified {
+					t.Fatalf("usage=%+v want Unverified=true", u)
+				}
+			})
+		}
+	})
+}

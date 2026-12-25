@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
 	"time"
 
 	"github.com/maximhq/bifrost/core/providers/anthropic"
@@ -149,6 +150,28 @@ func reportedMessagesUsage(raw any) (*routing.Usage, error) {
 		}
 	}
 	return found, nil
+}
+
+func isIntermediateZeroChatUsageFrame(raw any) bool {
+	data := sdkBody(raw)
+	if len(data) == 0 || jsoncheck.RejectDuplicateKeys(data) != nil {
+		return false
+	}
+	var frame struct {
+		Choices []struct {
+			Finish *string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal(data, &frame) != nil || len(frame.Usage) == 0 {
+		return false
+	}
+	for _, choice := range frame.Choices {
+		if choice.Finish != nil {
+			return false
+		}
+	}
+	return isZeroChatUsagePlaceholder(frame.Usage)
 }
 
 func publicMessagesUsage(usage *routing.Usage) map[string]int64 {
