@@ -12,10 +12,35 @@ import (
 // Repeated cumulative reports count once. A malformed or conflicting report
 // permanently invalidates this attempt's evidence without changing its response.
 type usageCounter struct {
-	creation provider.CacheCreation
-	parts    [3]*int64
-	input    int64
-	invalid  bool
+	creation  provider.CacheCreation
+	parts     [3]*int64
+	input     int64
+	invalid   bool
+	seenStart bool
+	seenUsage bool
+}
+
+func isZeroMessagesStartPlaceholder(u map[string]json.RawMessage) bool {
+	rawInput, ok := u["input_tokens"]
+	if !ok || !isJSONZeroInt(rawInput) {
+		return false
+	}
+	for k, v := range u {
+		switch k {
+		case "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens":
+			if !isJSONZeroInt(v) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isJSONZeroInt(raw json.RawMessage) bool {
+	var n *int64
+	return json.Unmarshal(raw, &n) == nil && n != nil && *n == 0
 }
 
 func (c *usageCounter) add(n int64) {
@@ -41,6 +66,7 @@ func (c *usageCounter) messages(body []byte) {
 		return
 	}
 	var doc struct {
+		Type    string
 		Message struct{ Usage map[string]json.RawMessage }
 		Usage   map[string]json.RawMessage
 	}
@@ -50,6 +76,19 @@ func (c *usageCounter) messages(body []byte) {
 	}
 	if c.invalid {
 		return
+	}
+	if doc.Type == "message_start" {
+		if c.seenStart || c.seenUsage || len(doc.Usage) > 0 {
+			c.add(-1)
+			return
+		}
+		c.seenStart = true
+		if len(doc.Message.Usage) > 0 && isZeroMessagesStartPlaceholder(doc.Message.Usage) {
+			return
+		}
+	}
+	if len(doc.Message.Usage) > 0 || len(doc.Usage) > 0 {
+		c.seenUsage = true
 	}
 	for _, u := range []map[string]json.RawMessage{doc.Message.Usage, doc.Usage} {
 		c.creation.Observe(u["cache_creation"])

@@ -18,20 +18,21 @@ const nativeFrameLimit = 1024 * 1024
 // The reader is the sole body consumer. State is shared only with this request's
 // output wrapper; snapshots are taken after the SDK channel has closed.
 type anthropicUpstreamValidation struct {
-	secret            string
-	mu                sync.Mutex
-	terminalVerified  bool
-	usageConflict     bool
-	failure           error
-	body              nativeResponse
-	started           bool
-	open              int
-	stopped           bool
-	tools             bool
-	signatureOptional bool
-	ids               map[string]bool
-	serverCalls       map[string]bool
-	argument          strings.Builder
+	secret                string
+	mu                    sync.Mutex
+	terminalVerified      bool
+	usageConflict         bool
+	startUsagePlaceholder bool
+	failure               error
+	body                  nativeResponse
+	started               bool
+	open                  int
+	stopped               bool
+	tools                 bool
+	signatureOptional     bool
+	ids                   map[string]bool
+	serverCalls           map[string]bool
+	argument              strings.Builder
 }
 type nativeBoundedReader struct {
 	reader    io.Reader
@@ -201,6 +202,8 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 		s.body = *event.Message
 		if s.usageConflict && s.body.Usage != nil {
 			s.body.Usage.conflict = true
+		} else if !s.usageConflict && isZeroAnthropicStartPlaceholderRaw(raw) {
+			s.startUsagePlaceholder = true
 		}
 		s.started = true
 		s.open = -1
@@ -345,6 +348,13 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 			if s.usageConflict || b.conflict {
 				a.conflict = true
 			}
+			// BigModel emits an all-zero placeholder usage in message_start and reports
+			// the real input/cache counts in message_delta. Allow replacing that initial
+			// placeholder once, while keeping strict conflict checks for all other cases.
+			if s.startUsagePlaceholder && (b.Input != nil || b.Read != nil || b.Write != nil || len(b.Creation) > 0) {
+				a.Input, a.Read, a.Write = nil, nil, nil
+				s.startUsagePlaceholder = false
+			}
 			a.creation.Observe(b.Creation)
 			// Output grows across deltas, but input and cache partitions must agree.
 			for _, pair := range [][2]*int64{{a.Input, b.Input}, {a.Read, b.Read}, {a.Write, b.Write}} {
@@ -378,6 +388,33 @@ func (s *anthropicUpstreamValidation) accept(typ string, raw []byte) error {
 		return nativeError(502)
 	}
 	return nil
+}
+
+func isZeroAnthropicStartPlaceholderRaw(eventRaw []byte) bool {
+	var env struct {
+		Message struct {
+			Usage map[string]json.RawMessage `json:"usage"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(eventRaw, &env) != nil || env.Message.Usage == nil {
+		return false
+	}
+	u := env.Message.Usage
+	rawInput, ok := u["input_tokens"]
+	if !ok || !isJSONZeroInt(rawInput) {
+		return false
+	}
+	for k, v := range u {
+		switch k {
+		case "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens":
+			if !isJSONZeroInt(v) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func nativeReaderError(e error) error {
