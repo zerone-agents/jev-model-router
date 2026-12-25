@@ -125,7 +125,7 @@ func (e *chatEvidence) observe(raw any) {
 		if frameVal != nil {
 			// Providers like StepFun report cached_tokens=0 until the final trailing frame.
 			// Allow a single cross-frame promotion from 0 to a positive count within remaining.
-			if count != nil && *count != *frameVal && !(*count == 0 && *frameVal > 0) {
+			if count != nil && *count != *frameVal && (*count != 0 || *frameVal <= 0) {
 				e.invalid = true
 				return
 			}
