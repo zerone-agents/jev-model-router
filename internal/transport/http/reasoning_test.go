@@ -98,7 +98,8 @@ func TestReasoningThroughRouterAndInspection(t *testing.T) {
 				q := httptest.NewRequest("POST", "/admin/v1/call/route.inspect", strings.NewReader(`{"input":`+body+`}`))
 				q.Header.Set("Authorization", "Bearer settings")
 				h.ServeHTTP(inspect, q)
-				if model == "auto" && fields != `"chat_template_kwargs":{"enable_thinking":true}` {
+				manualAuto := strings.Contains(fields, `"enable_thinking":false`) || strings.Contains(fields, `"reasoning_effort":"none"`)
+				if model == "auto" && manualAuto {
 					if inspect.Code != 400 {
 						t.Fatalf("inspect accepted manual Auto: %d", inspect.Code)
 					}
@@ -128,6 +129,9 @@ func TestReasoningThroughRouterAndInspection(t *testing.T) {
 					var got, want any
 					_ = json.Unmarshal(wire[key], &got)
 					_ = json.Unmarshal(original[key], &want)
+					if model == "auto" && key == "reasoning_effort" {
+						want = nil // selected external model has no declared reasoning levels
+					}
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("%s: got %v want %v", key, got, want)
 					}

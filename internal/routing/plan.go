@@ -63,7 +63,10 @@ func (p *Planner) PlanPreparedWithEstimate(ctx context.Context, s Snapshot, r Re
 }
 
 func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Target) error, prepared bool, preparedEstimate PreparedEstimate, options PlanOptions) (result Plan, retErr error) {
-	result = Plan{ConfigVersion: s.Version, CandidateIDs: []string{}, EffectiveEffort: ExplicitEffort(r)}
+	result = Plan{ConfigVersion: s.Version, CandidateIDs: []string{}}
+	if r.Model != "auto" {
+		result.EffectiveEffort = ExplicitEffort(r)
+	}
 	// Every privacy-enabled planning path must pass through the shared gate.
 	if s.Privacy.Enabled && !options.PrivacyChecked {
 		return result, Fail("config_missing", "privacy classification was not performed")
@@ -77,6 +80,10 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 	}
 	if e := ValidateAutoEffortControls(r); e != nil {
 		return result, e
+	}
+	effortCeiling := ExplicitEffort(r)
+	if r.Model == "auto" {
+		r = RequestWithoutEffort(r)
 	}
 	if !prepared && p.PrepareCheck != nil {
 		check = p.PrepareCheck(r)
@@ -362,6 +369,9 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		selected = cached
 		result.Path = "tool_continuation_reuse"
 		result.EffectiveEffort = match.entry.Effort
+		if levels := AutomaticEffortLevels(selected.Model, selected.Provider.EffectiveProtocol()); len(levels) > 0 {
+			result.EffectiveEffort, _ = CapAutoEffort(levels, result.EffectiveEffort, effortCeiling)
+		}
 	} else if match.conflictingOrigin() {
 		return result, Fail("no_candidates", "incompatible signed tool history")
 	} else if invoke {
@@ -374,7 +384,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 		}
 		result.DecisionInvoked = true
 		result.DecisionFailed = true
-		d, e := p.Decider.Choose(ctx, s.Decision, DecisionInput{SelectEffort: needsEffortDecision, Retry: options.Retry, Prompt: s.Prompt, Candidates: models, Request: r})
+		d, e := p.Decider.Choose(ctx, s.Decision, DecisionInput{SelectEffort: needsEffortDecision, Retry: options.Retry, Prompt: s.Prompt, Candidates: models, Request: RequestWithoutEffort(r)})
 		result.DecisionUsage = d.Usage
 		if e != nil {
 			return result, e
@@ -407,7 +417,7 @@ func (p *Planner) plan(ctx context.Context, s Snapshot, r Request, check func(Ta
 			requestedEffort = levels[0]
 		}
 		var err error
-		result.EffectiveEffort, err = ResolveAutoEffort(levels, requestedEffort)
+		result.EffectiveEffort, err = CapAutoEffort(levels, requestedEffort, effortCeiling)
 		if err != nil {
 			return result, err
 		}

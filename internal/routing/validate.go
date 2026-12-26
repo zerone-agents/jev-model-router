@@ -165,6 +165,13 @@ func ValidateChatSchema(b json.RawMessage) error {
 			return &Error{Code: "invalid_request", Message: fmt.Sprintf("messages contains %d items; maximum is %d", len(messages), contracts.ChatMessageLimit()), Field: "messages"}
 		}
 	}
+	if raw, ok := fields["store"]; ok {
+		var store bool
+		_ = json.Unmarshal(raw, &store)
+		if store {
+			return &Error{Code: "unsupported_request", Field: "store", Message: "store:true is not supported by stateless routing; omit store or send store:false"}
+		}
+	}
 	if contracts.Validate("chat", b) != nil {
 		if field := contracts.ChatInvalidField(b); field != "" {
 			name, err := strconv.Unquote(field)

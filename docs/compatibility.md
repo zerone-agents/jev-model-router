@@ -112,11 +112,12 @@ Chat Completions and route.inspect accept:
 
 - chat_template_kwargs with the required boolean enable_thinking only; true/false are supported, while empty objects, null and other template fields are rejected.
 - reasoning_effort: none, minimal, low, medium, high, xhigh, max. This is entrypoint vocabulary, not a claim that every model supports every value.
+- store: optional boolean. `store: false` is accepted and ignored (also the default sent by Pi); `store: true` is rejected with HTTP 400 because routing is stateless.
 - SDK thinking: {type: "enabled"} maps to chat_template_kwargs; the SDK-internal top-level thinking object is not accepted.
 
 With an explicit model, valid OpenAI-compatible thinking/effort controls require no matching capability declaration and are forwarded unchanged, individually or together, for upstream validation. Shape, allowed-value and unknown-field checks remain. Explicit requests fail without silently stripping parameters, degrading effort or switching models.
 
-Auto derives effort levels from capabilities.reasoning. Manual effort, disabled thinking and fixed budgets are rejected before decision or generation; enabled/adaptive thinking without a fixed budget remains subject to adapter support. Chat route.inspect follows the same rules. See [Automatic effort](#automatic-effort-58) for upgrade behavior; reasoning declarations are no longer descriptive-only metadata.
+Auto derives effort levels from capabilities.reasoning. Positive `reasoning_effort` values act as an upper bound on Auto's effort choice (enabling Pi's default `reasoning_effort` without manual overrides), while `reasoning_effort: none`, disabled thinking and fixed budgets are rejected before decision or generation; enabled/adaptive thinking without a fixed budget remains subject to adapter support. Chat route.inspect follows the same rules. See [Automatic effort](#automatic-effort-58) for upgrade behavior; reasoning declarations are no longer descriptive-only metadata.
 
 The OpenAI path forwards only these two validated extensions through Bifrost ExtraParams, bypassing model-name effort normalization without exposing arbitrary overrides. Validation uses the same conversion, serialization and extension merge as actual sending. Output limits keep max_completion_tokens semantics rather than becoming a thinking budget. No SDK retries or silent downgrade are introduced; bounded Auto reselection is an independent router policy.
 
@@ -245,9 +246,10 @@ Model `capabilities.reasoning` supplies effort levels for Auto parameter adaptat
 There is no additional opt-in configuration. One Jev call can contain independent model and effort
 questions; task effort is not conditioned on the model answer. Select the highest
 allowed level at or below the target, falling to the lowest allowed level when
-necessary. Models without usable effort declarations omit injection. Auto rejects manual
-effort, disabled thinking and fixed budgets with HTTP 400; use an explicit model
-to retain caller controls. See the [management contract](../contracts/README.md#automatic-task-effort)
+necessary. Models without usable effort declarations omit injection. Positive caller
+`reasoning_effort` values cap Auto's chosen effort; `none`, disabled thinking and
+fixed budgets are rejected with HTTP 400. Use an explicit model to force an exact
+effort. See the [management contract](../contracts/README.md#automatic-task-effort)
 for configuration, singleton behavior and upgrade rules.
 
 Chat and native Messages JSON/SSE paths apply effort to full request copies.

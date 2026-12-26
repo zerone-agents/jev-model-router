@@ -87,6 +87,7 @@ func (p *PreparedMessages) Projection() routing.Request {
 	}
 	if output.Effort != nil {
 		r.Options["reasoning_effort"] = append(json.RawMessage(nil), output.Effort...)
+		r.AutoEffortBlocked = true
 	}
 	if doc.Thinking != nil {
 		if doc.Thinking.Type == "disabled" || doc.Thinking.Budget != "" {

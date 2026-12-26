@@ -108,6 +108,11 @@ Login exchanges Settings Bearer plus an empty JSON object for an HttpOnly cookie
 
 ## Reasoning controls and model capabilities
 
+Chat also accepts OpenAI's optional `store` boolean: `false` is accepted and ignored
+(stateless routing never requests provider-side storage), while `store: true` fails
+with HTTP 400 `unsupported_request` and `error_field: "store"`. All other undeclared
+top-level fields remain rejected.
+
 `chat.json` and `route.inspect` validate formats and values of `chat_template_kwargs.enable_thinking` and `reasoning_effort`, rejecting unknown template fields. With an explicit model, valid controls use the provider's configured thinking encoding without requiring matching capability declarations; see [provider thinking configuration](#provider-thinking-configuration). Native Anthropic maps thinking/effort through normalization rules and rejects combinations that cannot be preserved; see the [compatibility matrix](../docs/compatibility.md#openai-clients-with-native-anthropic-upstream-50). The upstream decides model support. Explicit failures do not remove parameters, downgrade effort or switch models.
 
 ### Provider thinking configuration
@@ -409,10 +414,12 @@ model is chosen. A sole model with multiple levels asks effort only; a sole
 model with one level applies it directly, and an unconfigured sole model bypasses
 Jev. Both questions share existing request budgets and one invocation count.
 
-Auto owns effort: caller `reasoning_effort` (including none), native Messages
-`output_config.effort`, disabled thinking and fixed thinking budgets fail with
-HTTP 400 `invalid_request` before external calls. Use an explicit model for these
-controls; explicit requests retain their existing validation and forwarding.
+Auto owns effort: a positive caller `reasoning_effort` (`minimal` through `max`)
+is accepted as an upper bound on the automatic choice (so clients such as Pi can
+send their default thinking level). `reasoning_effort: none`, native Messages
+`output_config.effort`, disabled thinking and fixed thinking budgets still fail
+with HTTP 400 `invalid_request` before external calls. Use an explicit model for
+those controls; explicit requests retain their existing validation and forwarding.
 Enabled/adaptive thinking without a fixed budget may coexist when the adapter
 supports it. Historical thinking is not a new control. Automatic effort adds no
 thinking switch. Each fallback attempt starts from the original request and
