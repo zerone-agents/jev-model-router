@@ -312,8 +312,14 @@ Generation providers accept `protocol: "openai" | "anthropic" | "openai_response
   - Duplicate JSON keys or invalid JSON return HTTP `400` (`invalid_request`).
   - `store: true`, non-empty `previous_response_id`, `conversation`, `input` containing `item_reference`, and `background: true` return HTTP `422` (`unsupported_request`).
   - Stateful routes (`GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`) return HTTP `501` (`unsupported_request`).
-- **PR-1 protocol isolation**: `/v1/chat/completions -> openai_responses`, `/v1/responses -> openai`, `/v1/responses -> anthropic`, and `/v1/messages -> openai_responses` are explicitly isolated across explicit selection, `auto` candidate filtering, Auto Fallback reselection, and health/connection probes (`models.test` and recovery probes send a minimal Responses probe request to `openai_responses` targets).
+- **Protocol matrix (PR-2)**:
+  - `POST /v1/responses` → `openai_responses`: native stateless passthrough (JSON + SSE).
+  - `POST /v1/responses` → `openai` (Chat): strict lossless conversion (JSON + SSE); requires explicit `strict` (`true`/`false`) on `function` tools, rejects non-`function` tools, rejects `reasoning.summary`, allows self-contained historical `message.id` on replay (while still rejecting `item_reference`), converts tool result blocks (`input_text` ↔ `text`), and rejects ambiguous concurrent `developer` + `system`/`instructions`.
+  - `POST /v1/chat/completions` → `openai_responses`: strict lossless conversion (JSON + SSE); forces outbound `"store": false`, explicitly writes `"strict": false` when omitted, rejects `n > 1`, non-empty `stop`, `logprobs`/`top_logprobs`, `chat_template_kwargs`, `extra_content` thought signatures, and `message.name`; preserves `developer` natively; reconciles streamed tool argument deltas against `done`/`completed`, preserves `call_id` as Chat `tool_calls[].id`, repairs missing tool indexes via `toolCallIndexes`, and sorts `output` by `output_index`.
+  - `/v1/responses` → `anthropic` and `/v1/messages` → `openai_responses` remain explicitly isolated until P2.
+- **Output-side validation**: Unconvertible output items, built-in tool output items, `encrypted_content`, `reasoning_text` body, `reasoning.summary`, unmappable `reasoning_content`, and `extra_content` thought signatures are rejected (`502 upstream_error` if uncommitted without fallback, in-stream error if committed).
 - **Streaming**: Leading lifecycle events (`response.created`, `response.in_progress`) are buffered until semantic output arrives so pre-commit fallback exposes one `response.id` and monotonic `sequence_number`. Committed stream failures emit an in-stream `error` event without a success terminal. Reuse caching is disabled for Responses until PR-3.
+- **Verification**: `go test -count=1 ./internal/routing/... ./internal/provider/... ./internal/management/... ./internal/transport/http/... ./internal/app/... ./contracts/...`; set `JEV_TEST_OPENAI_SDK=<node-project-with-openai>` to run the repeatable official OpenAI Node SDK regression test (`TestUnmodifiedOpenAISDK`).
 
 ## Playground browser generation
 

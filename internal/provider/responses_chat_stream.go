@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 
@@ -122,8 +123,8 @@ func streamChatViaResponses(ctx *schemas.BifrostContext, client *bifrost.Bifrost
 		release:   release,
 	}
 	return &responsesToChatStream{
-		inner:           inner,
-		itemToToolIndex: map[string]int{},
+		inner: inner,
+		tools: map[string]*respToolStreamState{},
 	}, nil
 }
 
@@ -164,6 +165,7 @@ type chatToResponsesStream struct {
 	refusalBuf   strings.Builder
 	tools        map[int]*chatToolState
 	toolOrder    []int
+	toolIndexes  toolCallIndexes
 	nextOutIdx   int
 	finishReason string
 	sawDone      bool
@@ -273,7 +275,11 @@ func (s *chatToResponsesStream) finalize() error {
 		s.ensureStarted("", 0)
 	}
 
-	output := make([]any, 0, 1+len(s.toolOrder))
+	type indexedOutput struct {
+		index int
+		item  any
+	}
+	indexed := make([]indexedOutput, 0, 1+len(s.toolOrder))
 	if s.msgOpened && !s.msgClosed {
 		s.msgClosed = true
 		var parts []any
@@ -315,7 +321,7 @@ func (s *chatToResponsesStream) finalize() error {
 			"output_index": s.msgIdx,
 			"item":         msgItem,
 		})
-		output = append(output, msgItem)
+		indexed = append(indexed, indexedOutput{index: s.msgIdx, item: msgItem})
 	}
 
 	// Close every opened function_call item EXACTLY ONCE, even when arguments == "".
@@ -343,7 +349,13 @@ func (s *chatToResponsesStream) finalize() error {
 			"output_index": ts.outputIndex,
 			"item":         fcItem,
 		})
-		output = append(output, fcItem)
+		indexed = append(indexed, indexedOutput{index: ts.outputIndex, item: fcItem})
+	}
+
+	sort.Slice(indexed, func(i, j int) bool { return indexed[i].index < indexed[j].index })
+	output := make([]any, len(indexed))
+	for i, entry := range indexed {
+		output[i] = entry.item
 	}
 
 	status := "completed"
@@ -423,6 +435,9 @@ func (s *chatToResponsesStream) processChunk(raw []byte) error {
 	if len(chunk.Error) > 0 && !isRawNull(chunk.Error) {
 		return responsesReportedError(raw, upstreamSecret(s.ctx))
 	}
+	if err := rejectRawChatExtraContent(raw, "delta"); err != nil {
+		return err
+	}
 	if chunk.Usage != nil {
 		s.usage = chunk.Usage
 	}
@@ -454,47 +469,82 @@ func (s *chatToResponsesStream) processChunk(raw []byte) error {
 			"delta":         *ch.Delta.Refusal,
 		})
 	}
-	for _, tc := range ch.Delta.ToolCalls {
-		idx := 0
-		if tc.Index != nil {
-			idx = *tc.Index
+	if len(ch.Delta.ToolCalls) > 0 {
+		// Reuse existing toolCallIndexes repair logic so distinct call IDs
+		// missing index get distinct indexes, and ambiguous calls fail explicitly.
+		sdkCalls := make([]schemas.ChatAssistantMessageToolCall, len(ch.Delta.ToolCalls))
+		for i, tc := range ch.Delta.ToolCalls {
+			var idPtr *string
+			if tc.ID != "" {
+				id := tc.ID
+				idPtr = &id
+			}
+			var idx uint16
+			present := tc.Index != nil
+			if present {
+				if *tc.Index < 0 || *tc.Index >= maxStreamToolCalls {
+					return ambiguousToolIdentity()
+				}
+				idx = uint16(*tc.Index)
+			}
+			sdkCalls[i] = schemas.ChatAssistantMessageToolCall{
+				Index:        idx,
+				IndexPresent: present,
+				ID:           idPtr,
+			}
 		}
-		ts, ok := s.tools[idx]
-		if !ok {
-			callID := tc.ID
-			if callID == "" {
-				return nativeError(502)
-			}
-			ts = &chatToolState{
-				outputIndex: s.nextOutIdx,
-				itemID:      "fc_" + callID,
-				callID:      callID,
-				name:        tc.Function.Name,
-			}
-			s.nextOutIdx++
-			s.tools[idx] = ts
-			s.toolOrder = append(s.toolOrder, idx)
-			s.emit("response.output_item.added", map[string]any{
-				"output_index": ts.outputIndex,
-				"item": map[string]any{
-					"id":        ts.itemID,
-					"type":      "function_call",
-					"call_id":   ts.callID,
-					"name":      ts.name,
-					"arguments": "",
-					"status":    "in_progress",
+		frame := schemas.BifrostChatResponse{
+			Choices: []schemas.BifrostResponseChoice{{
+				Index: 0,
+				ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+					Delta: &schemas.ChatStreamResponseChoiceDelta{
+						ToolCalls: sdkCalls,
+					},
 				},
-			})
-		} else if ts.name == "" && tc.Function.Name != "" {
-			ts.name = tc.Function.Name
+			}},
 		}
-		if tc.Function.Arguments != "" {
-			ts.args.WriteString(tc.Function.Arguments)
-			s.emit("response.function_call_arguments.delta", map[string]any{
-				"item_id":      ts.itemID,
-				"output_index": ts.outputIndex,
-				"delta":        tc.Function.Arguments,
-			})
+		if err := s.toolIndexes.normalize(&frame); err != nil {
+			return err
+		}
+		for i, tc := range ch.Delta.ToolCalls {
+			idx := int(frame.Choices[0].Delta.ToolCalls[i].Index)
+			ts, ok := s.tools[idx]
+			if !ok {
+				callID := tc.ID
+				if callID == "" {
+					return nativeError(502)
+				}
+				ts = &chatToolState{
+					outputIndex: s.nextOutIdx,
+					itemID:      "fc_" + callID,
+					callID:      callID,
+					name:        tc.Function.Name,
+				}
+				s.nextOutIdx++
+				s.tools[idx] = ts
+				s.toolOrder = append(s.toolOrder, idx)
+				s.emit("response.output_item.added", map[string]any{
+					"output_index": ts.outputIndex,
+					"item": map[string]any{
+						"id":        ts.itemID,
+						"type":      "function_call",
+						"call_id":   ts.callID,
+						"name":      ts.name,
+						"arguments": "",
+						"status":    "in_progress",
+					},
+				})
+			} else if ts.name == "" && tc.Function.Name != "" {
+				ts.name = tc.Function.Name
+			}
+			if tc.Function.Arguments != "" {
+				ts.args.WriteString(tc.Function.Arguments)
+				s.emit("response.function_call_arguments.delta", map[string]any{
+					"item_id":      ts.itemID,
+					"output_index": ts.outputIndex,
+					"delta":        tc.Function.Arguments,
+				})
+			}
 		}
 	}
 	if ch.FinishReason != nil && *ch.FinishReason != "" {
@@ -645,20 +695,65 @@ func (s *chatToResponsesStream) Close() error {
 	return nil
 }
 
+type respToolStreamState struct {
+	index       int
+	callID      string
+	name        string
+	accumulated string
+}
+
 // responsesToChatStream converts a Responses API SSE stream into an OpenAI Chat
 // Completions EventStream, fixing the Bifrost mux.go:2584-2595, 2649-2652
-// parallel tool index bug by maintaining an explicit item_id -> toolIndex map.
+// parallel tool index bug by maintaining an explicit item_id -> tool state map
+// and reconciling arguments.delta against done/completed payloads.
 type responsesToChatStream struct {
-	inner           *nativeResponsesStream
-	itemToToolIndex map[string]int
-	nextToolIdx     int
-	respID          string
-	created         int64
-	hasToolCalls    bool
-	ended           bool
+	inner        *nativeResponsesStream
+	tools        map[string]*respToolStreamState
+	queue        []routing.Event
+	nextToolIdx  int
+	respID       string
+	created      int64
+	hasToolCalls bool
+	ended        bool
+}
+
+func (s *responsesToChatStream) reconcileArgs(itemID, fullArgs string) (*routing.Event, error) {
+	st, ok := s.tools[itemID]
+	if !ok {
+		return nil, routing.Fail("upstream_error", "unknown function_call item in stream completion: "+itemID)
+	}
+	if fullArgs == st.accumulated {
+		return nil, nil
+	}
+	if strings.HasPrefix(fullArgs, st.accumulated) {
+		suffix := fullArgs[len(st.accumulated):]
+		st.accumulated = fullArgs
+		idx := st.index
+		return &routing.Event{
+			ID:      s.respID,
+			Created: s.created,
+			Choices: []routing.Choice{{
+				Index: 0,
+				Delta: &routing.Delta{
+					ToolCalls: []routing.ToolCall{{
+						Index: &idx,
+						Function: routing.CallFunction{
+							Arguments: suffix,
+						},
+					}},
+				},
+			}},
+		}, nil
+	}
+	return nil, routing.Fail("upstream_error", "conflicting function_call arguments between delta and completion")
 }
 
 func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error) {
+	if len(s.queue) > 0 {
+		ev := s.queue[0]
+		s.queue = s.queue[1:]
+		return ev, nil
+	}
 	if s.ended {
 		return routing.Event{}, io.EOF
 	}
@@ -691,11 +786,13 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 		case "response.output_item.added":
 			var body struct {
 				Item struct {
-					ID               string `json:"id"`
-					Type             string `json:"type"`
-					CallID           string `json:"call_id"`
-					Name             string `json:"name"`
-					EncryptedContent string `json:"encrypted_content"`
+					ID               string            `json:"id"`
+					Type             string            `json:"type"`
+					CallID           string            `json:"call_id"`
+					Name             string            `json:"name"`
+					EncryptedContent string            `json:"encrypted_content"`
+					Summary          []any             `json:"summary"`
+					Content          []json.RawMessage `json:"content"`
 				} `json:"item"`
 			}
 			if json.Unmarshal(ev.Data, &body) != nil {
@@ -708,7 +805,11 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 				}
 				idx := s.nextToolIdx
 				s.nextToolIdx++
-				s.itemToToolIndex[body.Item.ID] = idx
+				s.tools[body.Item.ID] = &respToolStreamState{
+					index:  idx,
+					callID: body.Item.CallID,
+					name:   body.Item.Name,
+				}
 				s.hasToolCalls = true
 				return routing.Event{
 					ID:      s.respID,
@@ -732,8 +833,8 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 			case "message":
 				continue
 			case "reasoning":
-				if body.Item.EncryptedContent != "" {
-					return routing.Event{}, routing.Fail("upstream_error", "encrypted reasoning content cannot be converted to Chat Completions")
+				if err := validateResponsesReasoningItem(body.Item.EncryptedContent, body.Item.Summary, body.Item.Content); err != nil {
+					return routing.Event{}, err
 				}
 				continue
 			default:
@@ -771,6 +872,8 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 					Delta: &routing.Delta{Role: "assistant", Refusal: &ref},
 				}},
 			}, nil
+		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+			return routing.Event{}, routing.Fail("upstream_error", "reasoning body or summary cannot be converted to Chat Completions")
 		case "response.function_call_arguments.delta":
 			var body struct {
 				ItemID string `json:"item_id"`
@@ -779,10 +882,12 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 			if json.Unmarshal(ev.Data, &body) != nil {
 				return routing.Event{}, nativeError(502)
 			}
-			idx, ok := s.itemToToolIndex[body.ItemID]
+			st, ok := s.tools[body.ItemID]
 			if !ok {
 				return routing.Event{}, nativeError(502)
 			}
+			st.accumulated += body.Delta
+			idx := st.index
 			return routing.Event{
 				ID:      s.respID,
 				Created: s.created,
@@ -798,6 +903,54 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 					},
 				}},
 			}, nil
+		case "response.function_call_arguments.done":
+			var body struct {
+				ItemID    string `json:"item_id"`
+				Arguments string `json:"arguments"`
+			}
+			if json.Unmarshal(ev.Data, &body) != nil {
+				return routing.Event{}, nativeError(502)
+			}
+			patch, err := s.reconcileArgs(body.ItemID, body.Arguments)
+			if err != nil {
+				return routing.Event{}, err
+			}
+			if patch != nil {
+				return *patch, nil
+			}
+			continue
+		case "response.output_item.done":
+			var body struct {
+				Item struct {
+					ID               string            `json:"id"`
+					Type             string            `json:"type"`
+					Arguments        string            `json:"arguments"`
+					EncryptedContent string            `json:"encrypted_content"`
+					Summary          []any             `json:"summary"`
+					Content          []json.RawMessage `json:"content"`
+				} `json:"item"`
+			}
+			if json.Unmarshal(ev.Data, &body) != nil {
+				return routing.Event{}, nativeError(502)
+			}
+			switch body.Item.Type {
+			case "function_call":
+				patch, err := s.reconcileArgs(body.Item.ID, body.Item.Arguments)
+				if err != nil {
+					return routing.Event{}, err
+				}
+				if patch != nil {
+					return *patch, nil
+				}
+			case "reasoning":
+				if err := validateResponsesReasoningItem(body.Item.EncryptedContent, body.Item.Summary, body.Item.Content); err != nil {
+					return routing.Event{}, err
+				}
+			case "message":
+			default:
+				return routing.Event{}, routing.Fail("upstream_error", "unsupported Responses output item type: "+body.Item.Type)
+			}
+			continue
 		case "response.completed", "response.incomplete":
 			s.ended = true
 			var body struct {
@@ -808,9 +961,12 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 						Reason string `json:"reason"`
 					} `json:"incomplete_details"`
 					Output []struct {
-						Type             string `json:"type"`
-						EncryptedContent string `json:"encrypted_content"`
-						Summary          []any  `json:"summary"`
+						ID               string            `json:"id"`
+						Type             string            `json:"type"`
+						Arguments        string            `json:"arguments"`
+						EncryptedContent string            `json:"encrypted_content"`
+						Summary          []any             `json:"summary"`
+						Content          []json.RawMessage `json:"content"`
 					} `json:"output"`
 					Usage *struct {
 						InputTokens  int64 `json:"input_tokens"`
@@ -823,8 +979,22 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 				return routing.Event{}, nativeError(502)
 			}
 			for _, item := range body.Response.Output {
-				if item.Type == "reasoning" && (item.EncryptedContent != "" || len(item.Summary) > 0) {
-					return routing.Event{}, routing.Fail("upstream_error", "reasoning ciphertext or summary cannot be converted to Chat Completions")
+				switch item.Type {
+				case "reasoning":
+					if err := validateResponsesReasoningItem(item.EncryptedContent, item.Summary, item.Content); err != nil {
+						return routing.Event{}, err
+					}
+				case "function_call":
+					patch, err := s.reconcileArgs(item.ID, item.Arguments)
+					if err != nil {
+						return routing.Event{}, err
+					}
+					if patch != nil {
+						s.queue = append(s.queue, *patch)
+					}
+				case "message":
+				default:
+					return routing.Event{}, routing.Fail("upstream_error", "unsupported Responses output item type: "+item.Type)
 				}
 			}
 			finish := "stop"
@@ -837,7 +1007,7 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 			} else if s.hasToolCalls {
 				finish = "tool_calls"
 			}
-			out := routing.Event{
+			final := routing.Event{
 				ID:      body.Response.ID,
 				Created: body.Response.CreatedAt,
 				Choices: []routing.Choice{{
@@ -847,16 +1017,22 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 				}},
 			}
 			if body.Response.Usage != nil {
-				out.Usage = &routing.Usage{
+				final.Usage = &routing.Usage{
 					InputTokens:  body.Response.Usage.InputTokens,
 					OutputTokens: body.Response.Usage.OutputTokens,
 					TotalTokens:  body.Response.Usage.TotalTokens,
 				}
 			}
-			return out, nil
+			if len(s.queue) > 0 {
+				s.queue = append(s.queue, final)
+				ev := s.queue[0]
+				s.queue = s.queue[1:]
+				return ev, nil
+			}
+			return final, nil
 		default:
-			// Ignore benign lifecycle events (response.in_progress, output_item.done,
-			// content_part.added/done, output_text.done, function_call_arguments.done).
+			// Ignore benign lifecycle events (response.in_progress,
+			// content_part.added/done, output_text.done).
 			continue
 		}
 	}

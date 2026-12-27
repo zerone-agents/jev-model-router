@@ -419,3 +419,216 @@ func TestChatToResponsesSSEEmptyToolClosureAndTrailingUsage(t *testing.T) {
 		}
 	})
 }
+
+func TestPR176ReviewFixes(t *testing.T) {
+	chatTg := chatTarget("http://127.0.0.1")
+	respTg := responsesTarget("http://127.0.0.1")
+
+	t.Run("1. historical message.id replay succeeds while item_reference remains rejected", func(t *testing.T) {
+		chatResp := `{"id":"chat_1","created":1,"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"hello","tool_calls":[{"id":"call_1","type":"function","function":{"name":"tool_1","arguments":"{}"}}]}}]}`
+		converted, err := convertChatCompletionToResponses(json.RawMessage(chatResp), "public-chat")
+		if err != nil {
+			t.Fatalf("convertChatCompletionToResponses failed: %v", err)
+		}
+		var parsed struct {
+			Output []json.RawMessage `json:"output"`
+		}
+		if err := json.Unmarshal(converted, &parsed); err != nil || len(parsed.Output) < 2 {
+			t.Fatalf("unexpected converted output: %s", string(converted))
+		}
+		input := []json.RawMessage{json.RawMessage(`{"role":"user","content":"start"}`)}
+		input = append(input, parsed.Output...)
+		input = append(input, json.RawMessage(`{"type":"function_call_output","call_id":"call_1","output":"ok"}`))
+		reqBody, _ := json.Marshal(map[string]any{"model": "public-chat", "input": input})
+
+		prep, err := PrepareResponses(reqBody)
+		if err != nil {
+			t.Fatalf("PrepareResponses failed: %v", err)
+		}
+		chatBody, err := buildChatBodyFromResponses(chatTg, prep)
+		if err != nil {
+			t.Fatalf("replay with historical message.id failed: %v", err)
+		}
+		s := string(chatBody)
+		for _, want := range []string{`"hello"`, `"call_1"`, `"role":"tool"`, `"ok"`} {
+			if !strings.Contains(s, want) {
+				t.Fatalf("replayed body missing %s: %s", want, s)
+			}
+		}
+		if _, err := PrepareResponses(json.RawMessage(`{"model":"m","input":[{"type":"item_reference","id":"item_1"}]}`)); err == nil {
+			t.Fatal("item_reference must remain rejected")
+		}
+	})
+
+	t.Run("2. Responses->Chat SSE reconciles missing suffix, zero delta, conflict, and unknown completed item", func(t *testing.T) {
+		runSSE := func(sse string) (string, string, error) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(sse))
+			}))
+			defer srv.Close()
+			g, _ := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+			defer g.(*bifrostGenerator).Close()
+			var req routing.Request
+			_ = json.Unmarshal([]byte(`{"model":"public-resp","messages":[{"role":"user","content":"hi"}],"stream":true}`), &req)
+			st, err := g.(*bifrostGenerator).Stream(context.Background(), responsesTarget(srv.URL+"/v1"), req)
+			if err != nil {
+				return "", "", err
+			}
+			defer st.Close()
+			var args, finish string
+			for {
+				ev, err := st.Next(context.Background())
+				if err == io.EOF {
+					return args, finish, nil
+				}
+				if err != nil {
+					return args, finish, err
+				}
+				for _, ch := range ev.Choices {
+					if ch.FinishReason != nil {
+						finish = *ch.FinishReason
+					}
+					if ch.Delta != nil {
+						for _, tc := range ch.Delta.ToolCalls {
+							args += tc.Function.Arguments
+						}
+					}
+				}
+			}
+		}
+
+		// Missing suffix reconciled from done/completed
+		args, finish, err := runSSE(
+			"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"\"}}\n\n" +
+				"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":1,\"item_id\":\"fc_1\",\"delta\":\"{\\\"a\\\":1\"}\n\n" +
+				"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"sequence_number\":2,\"item_id\":\"fc_1\",\"arguments\":\"{\\\"a\\\":1}\"}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"r1\",\"created_at\":1,\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"{\\\"a\\\":1}\"}]}}\n\n",
+		)
+		if err != nil || args != `{"a":1}` || finish != "tool_calls" {
+			t.Fatalf("expected reconciled {\"a\":1} / tool_calls, got args=%q finish=%q err=%v", args, finish, err)
+		}
+
+		// Zero deltas, args only in done/completed
+		args, finish, err = runSSE(
+			"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"\"}}\n\n" +
+				"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"sequence_number\":1,\"item_id\":\"fc_1\",\"arguments\":\"{}\"}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"r2\",\"created_at\":1,\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"{}\"}]}}\n\n",
+		)
+		if err != nil || args != `{}` || finish != "tool_calls" {
+			t.Fatalf("expected zero-delta {} / tool_calls, got args=%q finish=%q err=%v", args, finish, err)
+		}
+
+		// Conflict between delta and done fails
+		_, _, err = runSSE(
+			"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"\"}}\n\n" +
+				"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":1,\"item_id\":\"fc_1\",\"delta\":\"{\\\"a\\\":\"}\n\n" +
+				"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"sequence_number\":2,\"item_id\":\"fc_1\",\"arguments\":\"{\\\"b\\\":1}\"}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"r3\",\"created_at\":1,\"status\":\"completed\",\"output\":[]}}\n\n",
+		)
+		if err == nil {
+			t.Fatal("expected error on conflicting delta vs done arguments")
+		}
+
+		// Unknown item appearing only in completed fails
+		_, _, err = runSSE(
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{\"id\":\"r4\",\"created_at\":1,\"status\":\"completed\",\"output\":[{\"id\":\"fc_unknown\",\"type\":\"function_call\",\"call_id\":\"call_u\",\"name\":\"t\",\"arguments\":\"{}\"}]}}\n\n",
+		)
+		if err == nil {
+			t.Fatal("expected error on unknown function_call item appearing only in completed")
+		}
+	})
+
+	t.Run("3. unmappable thought signatures and reasoning_text rejected in JSON and SSE", func(t *testing.T) {
+		chatSig := `{"id":"c1","created":1,"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig"}}}]}}]}`
+		if _, err := convertChatCompletionToResponses(json.RawMessage(chatSig), "m"); err == nil {
+			t.Fatal("expected error for Chat tool_calls.extra_content thought signature")
+		}
+		respReasoningText := `{"id":"r1","object":"response","status":"completed","output":[{"id":"rs_1","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"private"}]},{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}`
+		if _, err := convertResponsesToChatCompletion(json.RawMessage(respReasoningText), "m"); err == nil {
+			t.Fatal("expected error for Responses reasoning_text body")
+		}
+	})
+
+	t.Run("4. parallel missing-index tools keep distinct indexes and output sorted by output_index", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(
+				"data: {\"id\":\"chat_m\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"t1\",\"arguments\":\"{\\\"x\\\":1}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"t2\",\"arguments\":\"{\\\"y\\\":2}\"}}]}}]}\n\n" +
+					"data: {\"id\":\"chat_m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"after tool\"}}]}\n\n" +
+					"data: {\"id\":\"chat_m\",\"created\":1,\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+					"data: [DONE]\n\n",
+			))
+		}))
+		defer srv.Close()
+		g, _ := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+		defer g.(*bifrostGenerator).Close()
+		prep, _ := PrepareResponses(json.RawMessage(`{"model":"public-chat","input":"hi","stream":true}`))
+		st, err := g.(*bifrostGenerator).StreamResponses(context.Background(), chatTarget(srv.URL+"/v1"), prep)
+		if err != nil {
+			t.Fatalf("StreamResponses failed: %v", err)
+		}
+		defer st.Close()
+
+		var completed struct {
+			Response struct {
+				Output []struct {
+					Type      string `json:"type"`
+					CallID    string `json:"call_id"`
+					Arguments string `json:"arguments"`
+				} `json:"output"`
+			} `json:"response"`
+		}
+		for {
+			ev, err := st.Next(context.Background())
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if ev.Type == "response.completed" {
+				_ = json.Unmarshal(ev.Data, &completed)
+			}
+		}
+		if len(completed.Response.Output) != 3 {
+			t.Fatalf("expected 3 output items, got %+v", completed.Response.Output)
+		}
+		if completed.Response.Output[0].Type != "function_call" || completed.Response.Output[0].CallID != "call_1" || completed.Response.Output[0].Arguments != `{"x":1}` {
+			t.Fatalf("output[0] wrong: %+v", completed.Response.Output[0])
+		}
+		if completed.Response.Output[1].Type != "function_call" || completed.Response.Output[1].CallID != "call_2" || completed.Response.Output[1].Arguments != `{"y":2}` {
+			t.Fatalf("output[1] wrong: %+v", completed.Response.Output[1])
+		}
+		if completed.Response.Output[2].Type != "message" {
+			t.Fatalf("expected message sorted AFTER tools by output_index, got %+v", completed.Response.Output)
+		}
+	})
+
+	t.Run("5. tool result content blocks convert bidirectionally and message.name rejected", func(t *testing.T) {
+		prep, _ := PrepareResponses(json.RawMessage(`{"model":"public-chat","input":[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_text","text":"res"}]}]}`))
+		chatBody, err := buildChatBodyFromResponses(chatTg, prep)
+		if err != nil {
+			t.Fatalf("Responses->Chat tool result failed: %v", err)
+		}
+		if !strings.Contains(string(chatBody), `"type":"text"`) {
+			t.Fatalf("expected input_text converted to text, got %s", string(chatBody))
+		}
+
+		var chatReq routing.Request
+		_ = json.Unmarshal([]byte(`{"model":"public-resp","messages":[{"role":"tool","tool_call_id":"c1","content":[{"type":"text","text":"res"}]}]}`), &chatReq)
+		respBody, err := buildResponsesBodyFromChat(respTg, chatReq)
+		if err != nil {
+			t.Fatalf("Chat->Responses tool result failed: %v", err)
+		}
+		if !strings.Contains(string(respBody), `"type":"input_text"`) {
+			t.Fatalf("expected text converted to input_text, got %s", string(respBody))
+		}
+
+		var badName routing.Request
+		_ = json.Unmarshal([]byte(`{"model":"public-resp","messages":[{"role":"user","name":"alice","content":"hi"}]}`), &badName)
+		if _, err := buildResponsesBodyFromChat(respTg, badName); err == nil {
+			t.Fatal("expected unconsumed message.name to be rejected")
+		}
+	})
+}

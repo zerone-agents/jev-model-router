@@ -206,8 +206,16 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 		}
 		switch itemType {
 		case "", "message":
-			if err := checkAllowedKeys(item, "input message", "type", "role", "content", "status"); err != nil {
+			// Allow self-contained historical message.id returned by our own Responses output.
+			// Server-side item_reference continues to be rejected unconditionally.
+			if err := checkAllowedKeys(item, "input message", "type", "id", "role", "content", "status"); err != nil {
 				return nil, false, false, err
+			}
+			if rawID, ok := item["id"]; ok && !isRawNull(rawID) {
+				var id string
+				if json.Unmarshal(rawID, &id) != nil {
+					return nil, false, false, routing.Fail("invalid_request", "message.id must be a string")
+				}
 			}
 			var role string
 			if json.Unmarshal(item["role"], &role) != nil || role == "" {
@@ -268,10 +276,14 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 			if len(item["output"]) == 0 || isRawNull(item["output"]) {
 				return nil, false, false, routing.Fail("invalid_request", "function_call_output.output is required")
 			}
+			content, err := convertToolResultContent(item["output"], false)
+			if err != nil {
+				return nil, false, false, err
+			}
 			out = append(out, map[string]any{
 				"role":         "tool",
 				"tool_call_id": callID,
-				"content":      item["output"],
+				"content":      content,
 			})
 		default:
 			return nil, false, false, routing.Fail("unsupported_request", "unsupported Responses input item type for Chat conversion: "+itemType)
@@ -600,7 +612,7 @@ func convertChatMessagesToResponses(raw json.RawMessage) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := checkAllowedKeys(msg, "message", "role", "content", "name", "tool_calls", "tool_call_id", "refusal", "reasoning_content", "extra_content"); err != nil {
+		if err := checkAllowedKeys(msg, "message", "role", "content", "tool_calls", "tool_call_id", "refusal", "reasoning_content", "extra_content"); err != nil {
 			return nil, err
 		}
 		if v, ok := msg["extra_content"]; ok && !isRawNull(v) {
@@ -702,10 +714,14 @@ func convertChatMessagesToResponses(raw json.RawMessage) ([]any, error) {
 			if len(output) == 0 || isRawNull(output) {
 				output = json.RawMessage(`""`)
 			}
+			convertedOutput, err := convertToolResultContent(output, true)
+			if err != nil {
+				return nil, err
+			}
 			out = append(out, map[string]any{
 				"type":    "function_call_output",
 				"call_id": callID,
-				"output":  output,
+				"output":  convertedOutput,
 			})
 		default:
 			return nil, routing.Fail("unsupported_request", "unsupported message role: "+role)
@@ -907,9 +923,119 @@ func convertChatResponseFormatToResponses(raw json.RawMessage) (any, error) {
 	}
 }
 
+func convertToolResultContent(raw json.RawMessage, toResponses bool) (any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || isRawNull(trimmed) {
+		return "", nil
+	}
+	if trimmed[0] == '"' {
+		return raw, nil
+	}
+	var rawParts []json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawParts); err != nil {
+		return nil, routing.Fail("invalid_request", "tool result content must be a string or array")
+	}
+	parts := make([]any, 0, len(rawParts))
+	for _, rp := range rawParts {
+		part, err := decodeRawObjectStrict(rp, "tool result block")
+		if err != nil {
+			return nil, err
+		}
+		var pt string
+		if json.Unmarshal(part["type"], &pt) != nil {
+			return nil, routing.Fail("invalid_request", "tool result block type is required")
+		}
+		switch pt {
+		case "text", "input_text":
+			if err := checkAllowedKeys(part, "tool result text block", "type", "text"); err != nil {
+				return nil, err
+			}
+			targetType := "text"
+			if toResponses {
+				targetType = "input_text"
+			}
+			parts = append(parts, map[string]any{"type": targetType, "text": part["text"]})
+		default:
+			return nil, routing.Fail("unsupported_request", "unsupported tool result block type for cross-protocol conversion: "+pt)
+		}
+	}
+	return parts, nil
+}
+
+func rejectRawChatExtraContent(raw json.RawMessage, field string) error {
+	var env struct {
+		Choices []struct {
+			Message *struct {
+				ExtraContent json.RawMessage `json:"extra_content"`
+				ToolCalls    []struct {
+					ExtraContent json.RawMessage `json:"extra_content"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+			Delta *struct {
+				ExtraContent json.RawMessage `json:"extra_content"`
+				ToolCalls    []struct {
+					ExtraContent json.RawMessage `json:"extra_content"`
+				} `json:"tool_calls"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return nil
+	}
+	for _, ch := range env.Choices {
+		if ch.Message != nil {
+			if len(ch.Message.ExtraContent) > 0 && !isRawNull(ch.Message.ExtraContent) {
+				return routing.Fail("upstream_error", "upstream "+field+" extra_content / thought signature cannot be mapped to Responses")
+			}
+			for _, tc := range ch.Message.ToolCalls {
+				if len(tc.ExtraContent) > 0 && !isRawNull(tc.ExtraContent) {
+					return routing.Fail("upstream_error", "upstream tool_calls.extra_content / thought signature cannot be mapped to Responses")
+				}
+			}
+		}
+		if ch.Delta != nil {
+			if len(ch.Delta.ExtraContent) > 0 && !isRawNull(ch.Delta.ExtraContent) {
+				return routing.Fail("upstream_error", "upstream "+field+" extra_content / thought signature cannot be mapped to Responses")
+			}
+			for _, tc := range ch.Delta.ToolCalls {
+				if len(tc.ExtraContent) > 0 && !isRawNull(tc.ExtraContent) {
+					return routing.Fail("upstream_error", "upstream tool_calls.extra_content / thought signature cannot be mapped to Responses")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateResponsesReasoningItem(encryptedContent string, summary []any, content []json.RawMessage) error {
+	if encryptedContent != "" {
+		return routing.Fail("upstream_error", "encrypted reasoning content cannot be converted to Chat Completions")
+	}
+	if len(summary) > 0 {
+		return routing.Fail("upstream_error", "reasoning summary cannot be mapped to Chat reasoning_content")
+	}
+	for _, rawPart := range content {
+		var part struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(rawPart, &part) != nil {
+			return routing.Fail("upstream_error", "invalid reasoning content part")
+		}
+		if part.Type == "reasoning_text" || part.Text != "" {
+			return routing.Fail("upstream_error", "reasoning body cannot be mapped to Chat Completions")
+		}
+	}
+	return nil
+}
+
 // convertChatCompletionToResponses converts a non-streaming Chat Completions JSON
 // response into a strict Responses API JSON response.
 func convertChatCompletionToResponses(raw json.RawMessage, externalModel string) (json.RawMessage, error) {
+	// Reject unmappable thought signatures / extra_content before typed decoding drops them.
+	if err := rejectRawChatExtraContent(raw, "message"); err != nil {
+		return nil, err
+	}
 	var resp struct {
 		ID      string `json:"id"`
 		Created int64  `json:"created"`
@@ -1045,18 +1171,14 @@ func convertResponsesToChatCompletion(raw json.RawMessage, externalModel string)
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
 		Output []struct {
-			ID               string `json:"id"`
-			Type             string `json:"type"`
-			CallID           string `json:"call_id"`
-			Name             string `json:"name"`
-			Arguments        string `json:"arguments"`
-			EncryptedContent string `json:"encrypted_content"`
-			Summary          []any  `json:"summary"`
-			Content          []struct {
-				Type    string `json:"type"`
-				Text    string `json:"text"`
-				Refusal string `json:"refusal"`
-			} `json:"content"`
+			ID               string            `json:"id"`
+			Type             string            `json:"type"`
+			CallID           string            `json:"call_id"`
+			Name             string            `json:"name"`
+			Arguments        string            `json:"arguments"`
+			EncryptedContent string            `json:"encrypted_content"`
+			Summary          []any             `json:"summary"`
+			RawContent       []json.RawMessage `json:"content"`
 		} `json:"output"`
 		Usage *struct {
 			InputTokens  int64 `json:"input_tokens"`
@@ -1074,7 +1196,15 @@ func convertResponsesToChatCompletion(raw json.RawMessage, externalModel string)
 	for _, item := range resp.Output {
 		switch item.Type {
 		case "message":
-			for _, part := range item.Content {
+			for _, rawPart := range item.RawContent {
+				var part struct {
+					Type    string `json:"type"`
+					Text    string `json:"text"`
+					Refusal string `json:"refusal"`
+				}
+				if json.Unmarshal(rawPart, &part) != nil {
+					return routing.Completion{}, nativeError(502)
+				}
 				switch part.Type {
 				case "output_text":
 					textBuf.WriteString(part.Text)
@@ -1098,11 +1228,8 @@ func convertResponsesToChatCompletion(raw json.RawMessage, externalModel string)
 				},
 			})
 		case "reasoning":
-			if item.EncryptedContent != "" {
-				return routing.Completion{}, routing.Fail("upstream_error", "encrypted reasoning content cannot be converted to Chat Completions")
-			}
-			if len(item.Summary) > 0 {
-				return routing.Completion{}, routing.Fail("upstream_error", "reasoning summary cannot be mapped to Chat reasoning_content")
+			if err := validateResponsesReasoningItem(item.EncryptedContent, item.Summary, item.RawContent); err != nil {
+				return routing.Completion{}, err
 			}
 		default:
 			return routing.Completion{}, routing.Fail("upstream_error", "unsupported Responses output item type: "+item.Type)
