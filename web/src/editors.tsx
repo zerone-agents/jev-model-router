@@ -1,5 +1,6 @@
 import { CalibrationGrid } from "./calibration";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ChoicePicker } from "./ui/ChoicePicker";
 import {
   ErrorBox,
   Loading,
@@ -12,8 +13,10 @@ import { text } from "./i18n";
 import { WriteAttempt, prepareWrite, descriptionInput } from "./edit";
 import type { Model, Resource } from "./pages";
 type Snapshot = { version: number; text: string; model?: Model };
+type VersionAdvance = { from: number; to: number };
 type Props = PageProps & {
   canEdit: boolean;
+  canEditProvider?: boolean;
   canReadProvider?: boolean;
   canTest?: boolean;
   onDirty: (value: boolean) => void;
@@ -105,6 +108,9 @@ function Editor(props: Props & { initial: Snapshot }) {
   const [snapshot, setSnapshot] = useState(props.initial);
   const [draft, setDraft] = useState(props.initial.text);
   const [attempt, setAttempt] = useState<WriteAttempt | null>(null);
+  const [providerAdvance, setProviderAdvance] = useState<VersionAdvance | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [notice, setNotice] = useState<"saved" | "reloaded" | null>(null);
@@ -150,6 +156,10 @@ function Editor(props: Props & { initial: Snapshot }) {
       const result = await job.send<{ version: number }>(client);
       if (!alive.current) return;
       const submitted = JSON.parse(job.write.serialized).input;
+      const fromVersion = JSON.parse(job.write.serialized).expected_version as number;
+      if (snapshot.model) {
+        setProviderAdvance({ from: fromVersion, to: result.data.version });
+      }
       setSnapshot({
         ...snapshot,
         version: result.data.version,
@@ -247,6 +257,13 @@ function Editor(props: Props & { initial: Snapshot }) {
               {...props}
               key={snapshot.model.provider_id}
               providerId={snapshot.model.provider_id}
+              canEdit={props.canEditProvider ?? false}
+              advance={providerAdvance}
+              onVersionAdvance={({ from, to }) =>
+                setSnapshot((s) =>
+                  s.version === from ? { ...s, version: to } : s,
+                )
+              }
             />
           )}
           <div className="capabilities effort-tags">
@@ -386,17 +403,113 @@ function Editor(props: Props & { initial: Snapshot }) {
   );
 }
 
-function ProviderDetails(props: PageProps & { providerId: string }) {
+function formatProviderProtocol(protocol: string | undefined, lang: PageProps["lang"]): string {
+  switch (protocol) {
+    case "openai_responses":
+      return text(lang, "OpenAI Responses (openai_responses)", "OpenAI Responses (openai_responses)");
+    case "anthropic":
+      return text(lang, "Anthropic Messages (anthropic)", "Anthropic Messages (anthropic)");
+    case "openai":
+    case undefined:
+    case "":
+      return text(lang, "OpenAI Chat (openai)", "OpenAI Chat (openai)");
+    default:
+      return protocol;
+  }
+}
+
+export function ProviderDetails(
+  props: PageProps & {
+    providerId: string;
+    canEdit?: boolean;
+    advance?: VersionAdvance | null;
+    onVersionAdvance?: (advance: VersionAdvance) => void;
+  },
+) {
+  const [refresh, setRefresh] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [advancedVersion, setAdvancedVersion] = useState<number | null>(null);
   const state = useRead<{
-    resource: { base_url: string };
+    version?: number;
+    resource: Record<string, unknown> & {
+      id?: string;
+      base_url: string;
+      protocol?: string;
+    };
     endpoint?: string;
     api_key_masked?: string | null;
-  }>(props, "providers.get", { id: props.providerId });
+  }>(props, "providers.get", { id: props.providerId }, refresh);
+  const loadedVersion = state.data?.version;
+  useEffect(() => {
+    setAdvancedVersion(null);
+  }, [loadedVersion]);
+  useEffect(() => {
+    if (!props.advance) return;
+    setAdvancedVersion((cur) => {
+      const base = cur ?? loadedVersion;
+      return base === props.advance!.from ? props.advance!.to : cur;
+    });
+  }, [props.advance, loadedVersion]);
   if (state.loading) return <Loading />;
   if (state.error) return <ErrorBox error={state.error} lang={props.lang} />;
   if (!state.data) return null;
+  const current = state.data.resource.protocol || "openai";
+  const effectiveVersion = advancedVersion ?? loadedVersion ?? 0;
+  const items = [
+    { value: "openai", label: formatProviderProtocol("openai", props.lang) },
+    {
+      value: "anthropic",
+      label: formatProviderProtocol("anthropic", props.lang),
+    },
+    {
+      value: "openai_responses",
+      label: formatProviderProtocol("openai_responses", props.lang),
+    },
+  ];
+  const saveProtocol = async (nextProtocol: string) => {
+    if (nextProtocol === current || !state.data) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = { ...state.data.resource, protocol: nextProtocol };
+      const attempt = new WriteAttempt(
+        prepareWrite(
+          "providers.put",
+          payload,
+          effectiveVersion,
+          crypto.randomUUID(),
+        ),
+      );
+      const result = await attempt.send<{ version: number }>(props.client);
+      props.onVersionAdvance?.({
+        from: effectiveVersion,
+        to: result.data.version,
+      });
+      setRefresh((v) => v + 1);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div className="provider-details">
+      <div>
+        <span>{text(props.lang, "Protocol", "协议")}: </span>
+        {props.canEdit ? (
+          <ChoicePicker
+            label={text(props.lang, "Provider protocol", "供应商协议")}
+            value={current}
+            items={items}
+            disabled={saving}
+            onChange={(value) => void saveProtocol(value)}
+          />
+        ) : (
+          formatProviderProtocol(current, props.lang)
+        )}
+      </div>
+      {error != null && <ErrorBox error={error} lang={props.lang} />}
       <div>Endpoint: {state.data.endpoint ?? state.data.resource.base_url}</div>
       <div>
         API Key:{" "}
