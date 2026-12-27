@@ -97,10 +97,13 @@ func prepareResponsesStream(ctx context.Context, source provider.ResponsesStream
 		if err != nil {
 			return nil, err
 		}
-		// Pre-commit upstream failure events can trigger Auto Fallback before
-		// exposing any response.id or sequence_number to the client.
+		// Pre-commit upstream failure events can trigger Auto Fallback only when
+		// the sanitized error itself is eligible (not client/parameter errors).
 		if e.Failed {
-			return nil, routing.TemporaryUpstream(routing.Fail("upstream_error", "upstream response failed"))
+			if e.Err != nil {
+				return nil, e.Err
+			}
+			return nil, routing.Fail("upstream_error", "upstream response failed")
 		}
 		if responsesSemanticEvent(e) {
 			out.events = append(out.events, e)

@@ -212,7 +212,9 @@ func TestResponsesExplicitIsolationAndStreamFallback(t *testing.T) {
 		}
 		store := responsesTestStore{snapshot: snap}
 		planner := &routing.Planner{
-			Decider:      deciderFunc(func(_ context.Context, _ routing.DecisionConfig, in routing.DecisionInput) (routing.Decision, error) { return routing.Decision{ModelID: in.Candidates[0].ID}, nil }),
+			Decider: deciderFunc(func(_ context.Context, _ routing.DecisionConfig, in routing.DecisionInput) (routing.Decision, error) {
+				return routing.Decision{ModelID: in.Candidates[0].ID}, nil
+			}),
 			Check:        provider.Check,
 			PrepareCheck: provider.PrepareCheck,
 		}
@@ -266,6 +268,54 @@ func TestResponsesExplicitIsolationAndStreamFallback(t *testing.T) {
 		}
 		if strings.Contains(body, "response.completed") {
 			t.Fatalf("must not emit response.completed after committed failure, got:\n%s", body)
+		}
+	})
+
+	t.Run("non-retryable pre-commit response.failed does not trigger fallback", func(t *testing.T) {
+		snap := baseResponsesSnapshot()
+		snap.Models = snap.Models[:2]
+		var calls atomic.Int32
+		gen := &fakeResponsesGen{
+			streamFn: func(_ context.Context, target routing.Target, _ *provider.PreparedResponses) (provider.ResponsesStream, error) {
+				calls.Add(1)
+				return &sliceResponsesStream{
+					events: []provider.ResponsesEvent{
+						{Type: "response.created", Data: json.RawMessage(`{"type":"response.created","sequence_number":0,"response":{"id":"resp_bad","model":"` + target.Model.ID + `"}}`)},
+						{
+							Type:     "response.failed",
+							Data:     json.RawMessage(`{"type":"response.failed","sequence_number":1,"response":{"id":"resp_bad","model":"` + target.Model.ID + `","status":"failed","error":{"code":"invalid_request_error","message":"bad param"}}}`),
+							Terminal: true,
+							Failed:   true,
+							Err:      &routing.UpstreamError{Status: 400, ReportedCode: "invalid_request_error", Body: map[string]any{"message": "bad param", "type": "invalid_request_error", "code": "invalid_request_error", "param": nil}},
+						},
+					},
+				}, nil
+			},
+		}
+		store := responsesTestStore{snapshot: snap}
+		planner := &routing.Planner{
+			Decider: deciderFunc(func(_ context.Context, _ routing.DecisionConfig, in routing.DecisionInput) (routing.Decision, error) {
+				return routing.Decision{ModelID: in.Candidates[0].ID}, nil
+			}),
+			Check:        provider.Check,
+			PrepareCheck: provider.PrepareCheck,
+		}
+		exec := &routing.Executor{Generator: gen}
+		auth := func(header string) (management.Principal, error) {
+			return management.Principal{ID: "inf", Role: "inference"}, nil
+		}
+		h := NewHandler(nil, store, planner, exec, auth, Limits{Fallback: inference.FallbackConfig{Enabled: true, MaxRetries: 1, Timeout: 5 * time.Second}})
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"auto","input":"hi","stream":true}`))
+		req.Header.Set("Authorization", "Bearer test-inference")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 400 {
+			t.Fatalf("expected 400 for non-retryable failed event, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected 1 upstream call (no fallback on non-retryable error), got %d", calls.Load())
 		}
 	})
 }

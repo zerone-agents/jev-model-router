@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/zerone-agents/jev-model-router/internal/health"
 	"github.com/zerone-agents/jev-model-router/internal/routing"
 )
 
@@ -222,5 +223,159 @@ func TestCompleteResponsesNativePassthroughForcesStoreFalse(t *testing.T) {
 	}
 	if resp["model"] != "public-resp" {
 		t.Fatalf("expected rewritten response model public-resp, got %#v", resp["model"])
+	}
+}
+
+func TestStreamResponsesCleanEOFAndSanitization(t *testing.T) {
+	t.Run("trailing corrupt frame after response.completed fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"model\":\"upstream-resp\"}}\n\n" +
+				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"delta\":\"hi\"}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_1\",\"model\":\"upstream-resp\",\"status\":\"completed\"}}\n\n" +
+				"event: trailing\ndata: {corrupt"))
+		}))
+		defer srv.Close()
+
+		g, err := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+		if err != nil {
+			t.Fatalf("New generator failed: %v", err)
+		}
+		defer g.(*bifrostGenerator).Close()
+
+		prep, _ := PrepareResponses(json.RawMessage(`{"model":"public-resp","input":"hi","stream":true}`))
+		st, err := g.(*bifrostGenerator).StreamResponses(context.Background(), responsesTarget(srv.URL+"/v1"), prep)
+		if err != nil {
+			t.Fatalf("StreamResponses failed: %v", err)
+		}
+		defer st.Close()
+
+		var sawErr bool
+		var sawCompleted bool
+		for {
+			ev, err := st.Next(context.Background())
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				sawErr = true
+				break
+			}
+			if ev.Type == "response.completed" {
+				sawCompleted = true
+			}
+		}
+		if !sawErr || sawCompleted {
+			t.Fatalf("expected error and no emitted response.completed on trailing corrupt frame, got sawErr=%v sawCompleted=%v", sawErr, sawCompleted)
+		}
+	})
+
+	t.Run("mid-stream failed and error events redact secrets", func(t *testing.T) {
+		const secret = "sk-secret-provider-key-999"
+		for _, tc := range []struct {
+			name string
+			sse  string
+		}{
+			{
+				name: "response.failed nested error",
+				sse: "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":0,\"delta\":\"hi\"}\n\n" +
+					"event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_f\",\"model\":\"upstream-resp\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"leak " + secret + "\"}}}\n\n",
+			},
+			{
+				name: "top-level error event",
+				sse: "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":0,\"delta\":\"hi\"}\n\n" +
+					"event: error\ndata: {\"type\":\"error\",\"sequence_number\":1,\"error\":{\"code\":\"server_error\",\"message\":\"leak " + secret + "\"}}\n\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte(tc.sse))
+				}))
+				defer srv.Close()
+
+				g, err := New(func(string) ([]byte, error) { return []byte(secret), nil })
+				if err != nil {
+					t.Fatalf("New generator failed: %v", err)
+				}
+				defer g.(*bifrostGenerator).Close()
+
+				prep, _ := PrepareResponses(json.RawMessage(`{"model":"public-resp","input":"hi","stream":true}`))
+				st, err := g.(*bifrostGenerator).StreamResponses(context.Background(), responsesTarget(srv.URL+"/v1"), prep)
+				if err != nil {
+					t.Fatalf("StreamResponses failed: %v", err)
+				}
+				defer st.Close()
+
+				var sawFailed bool
+				for {
+					ev, err := st.Next(context.Background())
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						if strings.Contains(err.Error(), secret) {
+							t.Fatalf("stream error leaked secret: %v", err)
+						}
+						break
+					}
+					if strings.Contains(string(ev.Data), secret) {
+						t.Fatalf("SSE event leaked secret: %s", string(ev.Data))
+					}
+					if ev.Type == "response.completed" {
+						t.Fatalf("must not emit response.completed on failed stream")
+					}
+					if ev.Failed {
+						sawFailed = true
+						if ev.Err == nil {
+							t.Fatalf("expected sanitized Err attached to failed event")
+						}
+					}
+				}
+				if !sawFailed {
+					t.Fatalf("expected failed event")
+				}
+			})
+		}
+	})
+}
+
+func TestCompleteResponsesRejectsHTTP200StatusFailedBeforeHealth(t *testing.T) {
+	const secret = "sk-secret-provider-key-999"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"resp_bad","object":"response","model":"upstream-resp","status":"failed","error":{"code":"server_error","message":"boom ` + secret + `"}}`))
+	}))
+	defer srv.Close()
+
+	g, err := New(func(string) ([]byte, error) { return []byte(secret), nil })
+	if err != nil {
+		t.Fatalf("New generator failed: %v", err)
+	}
+	bg := g.(*bifrostGenerator)
+	defer bg.Close()
+
+	var key [32]byte
+	key[0] = 1
+	hs := health.New(&observationStore{}, health.DefaultPolicy(), nil)
+	bg.SetHealth(hs)
+
+	tg, err := bg.Preparer(key)(context.Background(), responsesTarget(srv.URL+"/v1"))
+	if err != nil {
+		t.Fatalf("Preparer failed: %v", err)
+	}
+	defer tg.Prepared.Close()
+
+	_, err = bg.CompleteResponses(context.Background(), tg, TestResponsesRequest(16))
+	if err == nil {
+		t.Fatal("expected HTTP 200 status:failed to return an error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked secret: %v", err)
+	}
+	state, _ := hs.Get(tg.HealthIdentity())
+	if state.State == health.Healthy {
+		t.Fatalf("HTTP 200 status:failed must NOT mark target healthy, got %+v", state)
 	}
 }

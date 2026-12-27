@@ -234,6 +234,7 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 	}
 	terminal := first.Terminal
 	failed := first.Failed
+	failedErr := first.Err
 	for {
 		nextCtx, cancel := routing.WithStageTimeout(ctx, idle)
 		e, err := stream.Next(nextCtx)
@@ -242,6 +243,9 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 		if err == io.EOF {
 			if terminal {
 				if failed {
+					if failedErr != nil {
+						return failedErr, inputTokens
+					}
 					return routing.Fail("upstream_error", "upstream response failed"), inputTokens
 				}
 				return nil, inputTokens
@@ -266,5 +270,6 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 		}
 		terminal = e.Terminal
 		failed = e.Failed
+		failedErr = e.Err
 	}
 }

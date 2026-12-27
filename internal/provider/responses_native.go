@@ -22,6 +22,7 @@ type ResponsesEvent struct {
 	Terminal   bool
 	Failed     bool
 	Incomplete bool
+	Err        error
 }
 
 type ResponsesStream interface {
@@ -95,7 +96,122 @@ func completeNativeResponses(ctx *schemas.BifrostContext, client *bifrost.Bifros
 		err.RetryAfter = retryAfterHeaders(out.Headers)
 		return nil, err
 	}
+	if err := validateNonStreamResponses(out.Body, upstreamSecret(ctx)); err != nil {
+		return nil, err
+	}
 	return rewriteResponsesModel(out.Body, target.Model.ID)
+}
+
+func validateNonStreamResponses(raw json.RawMessage, secrets ...string) error {
+	var env struct {
+		Status string          `json:"status"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nativeError(502)
+	}
+	if env.Status == "failed" || (len(env.Error) > 0 && !isRawNull(env.Error)) {
+		return responsesReportedError(raw, secrets...)
+	}
+	return nil
+}
+
+func responsesReportedError(raw []byte, secrets ...string) *routing.UpstreamError {
+	var envelope struct {
+		Error    map[string]any `json:"error"`
+		Response struct {
+			Error map[string]any `json:"error"`
+		} `json:"response"`
+	}
+	errObj := map[string]any{}
+	if json.Unmarshal(raw, &envelope) == nil {
+		if len(envelope.Error) > 0 {
+			errObj = envelope.Error
+		} else if len(envelope.Response.Error) > 0 {
+			errObj = envelope.Response.Error
+		}
+	}
+	reported := routing.ReportedErrorCode(errObj)
+	if reported == "" {
+		if t, ok := errObj["type"].(string); ok {
+			reported = routing.ReportedErrorCode(map[string]any{"type": t})
+		}
+	}
+	status := 502
+	switch reported {
+	case "invalid_request_error", "invalid_request", "unsupported_parameter", "context_length_exceeded", "content_filter", "content_policy_violation":
+		status = 400
+	case "request_too_large":
+		status = 413
+	case "authentication_error", "invalid_api_key":
+		status = 401
+	case "billing_error", "insufficient_quota", "insufficient_balance", "quota_exceeded":
+		status = 402
+	case "permission_denied_error", "access_terminated_error":
+		status = 403
+	case "not_found_error", "model_not_found":
+		status = 404
+	case "rate_limit_error", "rate_limit_exceeded":
+		status = 429
+	case "timeout_error":
+		status = 504
+	case "overloaded_error":
+		status = 529
+	}
+	err := nativeError(status).(*routing.UpstreamError)
+	err.ReportedCode = reported
+	if reported != "" {
+		err.Body["code"] = reported
+		err.Body["type"] = reported
+	}
+	// Sanitize the entire error envelope (top-level or nested under response)
+	// before exposing any details or returning to callers.
+	var sanitizedTarget any = map[string]any{"error": errObj}
+	err.Details = routing.SanitizeUpstream(sanitizedTarget, secrets...)
+	return err
+}
+
+func sanitizeResponsesErrorEvent(typ string, raw json.RawMessage, externalModel string, secrets ...string) (json.RawMessage, *routing.UpstreamError) {
+	uErr := responsesReportedError(raw, secrets...)
+	safeErr := map[string]any{
+		"message": uErr.Body["message"],
+		"type":    uErr.Body["type"],
+		"code":    uErr.Body["code"],
+		"param":   nil,
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	if typ == "response.failed" {
+		out := map[string]any{"type": "response.failed"}
+		if seq, ok := fields["sequence_number"]; ok {
+			out["sequence_number"] = seq
+		}
+		respOut := map[string]any{
+			"model":  externalModel,
+			"status": "failed",
+			"error":  safeErr,
+		}
+		if respRaw, ok := fields["response"]; ok && !isRawNull(respRaw) {
+			var respFields map[string]json.RawMessage
+			if json.Unmarshal(respRaw, &respFields) == nil {
+				if id, ok := respFields["id"]; ok {
+					respOut["id"] = id
+				}
+			}
+		}
+		out["response"] = respOut
+		b, _ := json.Marshal(out)
+		return b, uErr
+	}
+	out := map[string]any{
+		"type":  "error",
+		"error": safeErr,
+	}
+	if seq, ok := fields["sequence_number"]; ok {
+		out["sequence_number"] = seq
+	}
+	b, _ := json.Marshal(out)
+	return b, uErr
 }
 
 func rewriteResponsesModel(raw json.RawMessage, externalModel string) (json.RawMessage, error) {
@@ -240,10 +356,9 @@ func (s *nativeResponsesStream) Next(ctx context.Context) (event ResponsesEvent,
 		return ResponsesEvent{Type: typ, Data: rewritten, Terminal: true}, nil
 	case "response.incomplete":
 		return ResponsesEvent{Type: typ, Data: rewritten, Terminal: true, Incomplete: true}, nil
-	case "response.failed":
-		return ResponsesEvent{Type: typ, Data: rewritten, Terminal: true, Failed: true}, nil
-	case "error":
-		return ResponsesEvent{Type: typ, Data: rewritten, Terminal: true, Failed: true}, nil
+	case "response.failed", "error":
+		safeData, uErr := sanitizeResponsesErrorEvent(typ, raw, s.target.Model.ID, upstreamSecret(s.ctx))
+		return ResponsesEvent{Type: typ, Data: safeData, Terminal: true, Failed: true, Err: uErr}, nil
 	default:
 		return ResponsesEvent{Type: typ, Data: rewritten}, nil
 	}
@@ -272,6 +387,27 @@ func (s *nativeResponsesStream) readEvent() (string, []byte, error) {
 			s.frames++
 			if s.frames > maxMessagesStreamFrames {
 				return "", nil, nativeError(502)
+			}
+			effectiveType := typ
+			if effectiveType == "" {
+				var env struct {
+					Type string `json:"type"`
+				}
+				_ = json.Unmarshal(raw, &env)
+				effectiveType = env.Type
+			}
+			if effectiveType == "response.completed" || effectiveType == "response.incomplete" {
+				// Do not emit a success/incomplete terminal until the upstream
+				// stream reaches a genuine clean EOF with no trailing frames.
+				for s.scanner.Scan() {
+					tail := s.scanner.Text()
+					if tail != "" && !strings.HasPrefix(tail, ":") {
+						return "", nil, nativeError(502)
+					}
+				}
+				if s.scanner.Err() != nil {
+					return "", nil, nativeReaderError(s.scanner.Err())
+				}
 			}
 			return typ, raw, nil
 		}
