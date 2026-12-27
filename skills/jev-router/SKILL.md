@@ -123,7 +123,12 @@ In PR-1, `POST /v1/responses` supports native stateless passthrough (JSON and SS
 - Outbound requests always force `"store": false`. Only `model` and `store: false` are rewritten; responses and SSE events rewrite `model` / `response.model` back to the external model ID.
 - Stateful fields (`store: true`, non-empty `previous_response_id`, `conversation`, `input` containing `item_reference`, `background: true`) fail locally with HTTP `422` (`unsupported_request`) and 0 upstream calls. Duplicate JSON keys fail with HTTP `400` (`invalid_request`).
 - Stateful paths (`GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`) return HTTP `501` (`unsupported_request`) with 0 upstream calls.
-- Cross-protocol combinations (`/v1/chat/completions` ↔ `openai_responses`, `/v1/responses` → `openai` / `anthropic`, `/v1/messages` → `openai_responses`) are explicitly isolated across explicit selection, `auto`, Auto Fallback, and probes. Chat ⇄ Responses bidirectional conversion is planned for PR-2; reuse caching for Responses is planned for PR-3.
+- Cross-protocol `Responses ⇄ Chat Completions` conversion (JSON + SSE) is enabled:
+  - `POST /v1/responses` → `openai` (Chat): requires explicit `strict` (`true`/`false`) on `function` tools, rejects non-`function` tools and `reasoning.summary`, allows self-contained historical `message.id` on replay (still rejects `item_reference`), converts tool result blocks (`input_text` ↔ `text`), and rejects ambiguous concurrent `developer` + `system`/`instructions`.
+  - `POST /v1/chat/completions` → `openai_responses`: forces outbound `"store": false`, explicitly emits `"strict": false` when omitted, rejects `n > 1`, non-empty `stop`, `logprobs`/`top_logprobs`, `chat_template_kwargs`, `extra_content` thought signatures, and `message.name`; preserves `developer` natively; reconciles streamed tool argument deltas and preserves `call_id` as Chat `tool_calls[].id`.
+  - Output-side validation rejects unconvertible output items, `encrypted_content`, `reasoning_text` body, `reasoning.summary`, `reasoning_content`, and `extra_content` thought signatures instead of silently dropping them.
+- `/v1/responses` → `anthropic` and `/v1/messages` → `openai_responses` remain isolated until P2; reuse caching for Responses is planned for PR-3.
+- Verification: `go test -count=1 ./internal/routing/... ./internal/provider/... ./internal/management/... ./internal/transport/http/... ./internal/app/... ./contracts/...` and `JEV_TEST_OPENAI_SDK=<node-project-with-openai> go test -v -run TestUnmodifiedOpenAISDK ./internal/transport/http/...`.
 
 ## Human dashboard
 
