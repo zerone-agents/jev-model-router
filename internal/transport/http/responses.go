@@ -264,7 +264,7 @@ func (u *responsesUsage) observe(raw json.RawMessage) {
 			}
 			u.cached = cached
 		}
-		return !(u.input != nil && u.cached != nil && *u.cached > *u.input)
+		return u.input == nil || u.cached == nil || *u.cached <= *u.input
 	}
 	if hasTop {
 		in, cached, ok := parseUsage(env.Usage)

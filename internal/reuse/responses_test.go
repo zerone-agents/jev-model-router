@@ -92,5 +92,26 @@ func TestResponsesToolContinuationReuse(t *testing.T) {
 		if pub := ti.Complete(Decision{QueryID: "q-inc", Version: 1, Model: "m1", Target: "t1"}); pub != "no_tool_calls" && pub != "unsupported_output" {
 			t.Fatalf("expected no publish on mismatched inner status incomplete, got %q", pub)
 		}
+
+		// output: null, boolean, number, object must miss reuse; output: "" must still work
+		for _, bad := range []string{`null`, `true`, `123`, `{}`} {
+			tb := c.Begin(false)
+			tb.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"call tool_1"},{"id":"fc_1","type":"function_call","call_id":"call_1","name":"tool_1","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":`+bad+`}]}`), true)
+			if _, rep := tb.Lookup(false); rep.Reason != "unsupported_shape" {
+				t.Fatalf("expected unsupported_shape for output=%s, got %+v", bad, rep)
+			}
+		}
+		te0 := c.Begin(false)
+		te0.InputResponses([]byte(`{"model":"auto","input":"empty out"}`), true)
+		te0.Observe([]byte(`{"id":"r_e0","object":"response","status":"completed","output":[{"id":"fc_e0","type":"function_call","call_id":"call_e0","name":"t","arguments":"{}"}]}`))
+		if pub := te0.Complete(Decision{QueryID: "q-e0", Version: 1, Model: "m1", Target: "t1"}); pub != "published" {
+			t.Fatalf("expected published, got %q", pub)
+		}
+		te1 := c.Begin(false)
+		te1.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"empty out"},{"id":"fc_e0","type":"function_call","call_id":"call_e0","name":"t","arguments":"{}"},{"type":"function_call_output","call_id":"call_e0","output":""}]}`), true)
+		l, rep := te1.Lookup(false)
+		if rep.Status != "miss" || rep.Reason != "" || l.Model != "m1" {
+			t.Fatalf("expected output:\"\" to still hit reuse, got lookup=%+v report=%+v", l, rep)
+		}
 	})
 }

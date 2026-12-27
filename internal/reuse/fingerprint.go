@@ -310,7 +310,10 @@ func (t *Turn) InputResponses(raw []byte, auto bool) {
 	for end > 0 && object(items[end-1])["type"] == "function_call_output" {
 		outItem := object(items[end-1])
 		cid := str(outItem["call_id"])
-		if _, hasOutput := outItem["output"]; cid == "" || !hasOutput || seenOut[cid] {
+		outVal, hasOutput := outItem["output"]
+		_, isStr := outVal.(string)
+		_, isArr := outVal.([]any)
+		if cid == "" || !hasOutput || (!isStr && !isArr) || seenOut[cid] {
 			t.report = Report{Status: "miss", Reason: "unsupported_shape"}
 			return
 		}

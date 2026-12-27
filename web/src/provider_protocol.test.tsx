@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { ProviderDetails } from "./editors";
+import { ModelEditor, ProviderDetails } from "./editors";
 import type { Client } from "./api";
 
 it("selects openai_responses protocol via ChoicePicker, saves via providers.put, and reads back", async () => {
@@ -84,4 +84,213 @@ it("selects openai_responses protocol via ChoicePicker, saves via providers.put,
   await waitFor(() => {
     expect(screen.getByText(/\/v1\/responses/)).toBeTruthy();
   });
+});
+
+it("keeps protocol read-only when models.put is granted without providers.put", async () => {
+  const client = {
+    call: vi.fn(async (cap: string) => {
+      if (cap === "models.get") {
+        return {
+          ok: true,
+          warnings: [],
+          meta: { operation_id: "op-m", timestamp: "", schema_version: "1" },
+          data: {
+            version: 1,
+            resource: {
+              id: "m1",
+              provider_id: "p1",
+              upstream_name: "u1",
+              description: "desc",
+              location: "cloud",
+              enabled: true,
+              capabilities: {
+                context_limit: 128000,
+                tools: true,
+                images: false,
+                structured_output: false,
+              },
+            },
+          },
+        };
+      }
+      if (cap === "providers.get") {
+        return {
+          ok: true,
+          warnings: [],
+          meta: { operation_id: "op-p", timestamp: "", schema_version: "1" },
+          data: {
+            version: 1,
+            resource: {
+              id: "p1",
+              base_url: "https://api.example.com/v1",
+              protocol: "openai",
+              secret_ref: "env:KEY",
+            },
+            endpoint: "https://api.example.com/v1/chat/completions",
+            api_key_masked: "sk-1***",
+          },
+        };
+      }
+      throw new Error(`unexpected ${cap}`);
+    }),
+  } as unknown as Client;
+
+  render(
+    <ModelEditor
+      client={client}
+      lang="en"
+      id="m1"
+      canEdit={true}
+      canEditProvider={false}
+      canReadProvider={true}
+      canTest={false}
+      onDirty={() => {}}
+      onError={() => {}}
+    />,
+  );
+
+  await screen.findByText(/OpenAI Chat \(openai\)/);
+  expect(
+    screen.queryByRole("button", { name: "Provider protocol" }),
+  ).toBeNull();
+});
+
+it("syncs expected_version across protocol -> description and description -> protocol while preserving drafts", async () => {
+  const makeClient = () => {
+    let version = 10;
+    let protocol = "openai";
+    let description = "initial desc";
+    const writes: { cap: string; expected: number }[] = [];
+    const client = {
+      call: vi.fn(async (cap: string, body: Record<string, unknown>) => {
+        if (cap === "models.get") {
+          return {
+            ok: true,
+            warnings: [],
+            meta: { operation_id: "op-m", timestamp: "", schema_version: "1" },
+            data: {
+              version,
+              resource: {
+                id: "m1",
+                provider_id: "p1",
+                upstream_name: "u1",
+                description,
+                location: "cloud",
+                enabled: true,
+                capabilities: {
+                  context_limit: 128000,
+                  tools: true,
+                  images: false,
+                  structured_output: false,
+                },
+              },
+            },
+          };
+        }
+        if (cap === "providers.get") {
+          return {
+            ok: true,
+            warnings: [],
+            meta: { operation_id: "op-p", timestamp: "", schema_version: "1" },
+            data: {
+              version,
+              resource: {
+                id: "p1",
+                base_url: "https://api.example.com/v1",
+                protocol,
+                secret_ref: "env:KEY",
+              },
+              endpoint: "https://api.example.com/v1/chat/completions",
+              api_key_masked: "sk-1***",
+            },
+          };
+        }
+        if (cap === "providers.put") {
+          writes.push({ cap, expected: body.expected_version as number });
+          protocol = (body.input as { protocol: string }).protocol;
+          version += 1;
+          return {
+            ok: true,
+            warnings: [],
+            meta: { operation_id: "op-wp", timestamp: "", schema_version: "1" },
+            data: { version, resource: body.input },
+          };
+        }
+        if (cap === "models.put") {
+          writes.push({ cap, expected: body.expected_version as number });
+          description = (body.input as { description: string }).description;
+          version += 1;
+          return {
+            ok: true,
+            warnings: [],
+            meta: { operation_id: "op-wm", timestamp: "", schema_version: "1" },
+            data: { version, resource: body.input },
+          };
+        }
+        throw new Error(`unexpected ${cap}`);
+      }),
+    } as unknown as Client;
+    return { client, writes };
+  };
+
+  // Order A: protocol -> description (preserving unsaved description draft)
+  const a = makeClient();
+  const r1 = render(
+    <ModelEditor
+      client={a.client}
+      lang="en"
+      id="m1"
+      canEdit={true}
+      canEditProvider={true}
+      canReadProvider={true}
+      canTest={false}
+      onDirty={() => {}}
+      onError={() => {}}
+    />,
+  );
+  const textareaA = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+  fireEvent.change(textareaA, { target: { value: "unsaved draft" } });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Provider protocol" }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: /openai_responses/ }));
+  await waitFor(() => expect(a.writes).toEqual([{ cap: "providers.put", expected: 10 }]));
+  expect(textareaA.value).toBe("unsaved draft");
+
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(a.writes).toEqual([
+      { cap: "providers.put", expected: 10 },
+      { cap: "models.put", expected: 11 },
+    ]),
+  );
+  r1.unmount();
+
+  // Order B: description -> protocol
+  const b = makeClient();
+  render(
+    <ModelEditor
+      client={b.client}
+      lang="en"
+      id="m1"
+      canEdit={true}
+      canEditProvider={true}
+      canReadProvider={true}
+      canTest={false}
+      onDirty={() => {}}
+      onError={() => {}}
+    />,
+  );
+  const textareaB = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+  fireEvent.change(textareaB, { target: { value: "desc first" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(b.writes).toEqual([{ cap: "models.put", expected: 10 }]));
+
+  fireEvent.click(await screen.findByRole("button", { name: "Provider protocol" }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: /anthropic/ }));
+  await waitFor(() =>
+    expect(b.writes).toEqual([
+      { cap: "models.put", expected: 10 },
+      { cap: "providers.put", expected: 11 },
+    ]),
+  );
 });

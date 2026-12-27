@@ -15,6 +15,7 @@ import type { Model, Resource } from "./pages";
 type Snapshot = { version: number; text: string; model?: Model };
 type Props = PageProps & {
   canEdit: boolean;
+  canEditProvider?: boolean;
   canReadProvider?: boolean;
   canTest?: boolean;
   onDirty: (value: boolean) => void;
@@ -248,6 +249,13 @@ function Editor(props: Props & { initial: Snapshot }) {
               {...props}
               key={snapshot.model.provider_id}
               providerId={snapshot.model.provider_id}
+              canEdit={props.canEditProvider ?? false}
+              version={snapshot.version}
+              onVersion={(nextVersion) =>
+                setSnapshot((s) =>
+                  nextVersion > s.version ? { ...s, version: nextVersion } : s,
+                )
+              }
             />
           )}
           <div className="capabilities effort-tags">
@@ -403,7 +411,12 @@ function formatProviderProtocol(protocol: string | undefined, lang: PageProps["l
 }
 
 export function ProviderDetails(
-  props: PageProps & { providerId: string; canEdit?: boolean },
+  props: PageProps & {
+    providerId: string;
+    canEdit?: boolean;
+    version?: number;
+    onVersion?: (version: number) => void;
+  },
 ) {
   const [refresh, setRefresh] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -422,6 +435,7 @@ export function ProviderDetails(
   if (state.error) return <ErrorBox error={state.error} lang={props.lang} />;
   if (!state.data) return null;
   const current = state.data.resource.protocol || "openai";
+  const effectiveVersion = Math.max(state.data.version ?? 0, props.version ?? 0);
   const items = [
     { value: "openai", label: formatProviderProtocol("openai", props.lang) },
     {
@@ -443,11 +457,12 @@ export function ProviderDetails(
         prepareWrite(
           "providers.put",
           payload,
-          state.data.version ?? 0,
+          effectiveVersion,
           crypto.randomUUID(),
         ),
       );
-      await attempt.send(props.client);
+      const result = await attempt.send<{ version: number }>(props.client);
+      props.onVersion?.(result.data.version);
       setRefresh((v) => v + 1);
     } catch (e) {
       setError(e);

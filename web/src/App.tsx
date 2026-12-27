@@ -503,6 +503,7 @@ export function App() {
                           {...props}
                           id={id}
                           canEdit={can("models.put")}
+                          canEditProvider={can("providers.put")}
                           canReadProvider={can("providers.get")}
                           canTest={can("models.test")}
                           onDirty={setDirty}
