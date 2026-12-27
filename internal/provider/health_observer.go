@@ -65,6 +65,24 @@ func (g *bifrostGenerator) StreamMessages(ctx context.Context, t routing.Target,
 	}
 	return &observedMessages{source: v, ctx: ctx, done: done}, nil
 }
+func (g *bifrostGenerator) CompleteResponses(ctx context.Context, t routing.Target, r *PreparedResponses) (json.RawMessage, error) {
+	done := g.observe(t)
+	v, e := g.completeResponses(ctx, t, r)
+	done(ctx, e)
+	return v, e
+}
+func (g *bifrostGenerator) StreamResponses(ctx context.Context, t routing.Target, r *PreparedResponses) (ResponsesStream, error) {
+	done := g.observe(t)
+	v, e := g.streamResponses(ctx, t, r)
+	if e != nil {
+		done(ctx, e)
+		return nil, e
+	}
+	if g.health == nil {
+		return v, nil
+	}
+	return &observedResponses{source: v, ctx: ctx, done: done}, nil
+}
 
 type observedChat struct {
 	source   routing.EventStream
@@ -121,6 +139,35 @@ func (s *observedMessages) Next(ctx context.Context) (MessageEvent, error) {
 	return v, e
 }
 func (s *observedMessages) Close() error { s.done(s.ctx, context.Canceled); return s.source.Close() }
+
+type observedResponses struct {
+	source   ResponsesStream
+	ctx      context.Context
+	done     func(context.Context, error)
+	terminal bool
+	failed   bool
+}
+
+func (s *observedResponses) Next(ctx context.Context) (ResponsesEvent, error) {
+	v, e := s.source.Next(ctx)
+	if v.Terminal {
+		s.terminal = true
+		s.failed = v.Failed
+	}
+	if e != nil {
+		observed := e
+		if errors.Is(e, io.EOF) {
+			if s.terminal && !s.failed {
+				observed = nil
+			} else {
+				observed = io.ErrUnexpectedEOF
+			}
+		}
+		s.done(ctx, observed)
+	}
+	return v, e
+}
+func (s *observedResponses) Close() error { s.done(s.ctx, context.Canceled); return s.source.Close() }
 
 func retryAfter(ctx context.Context) string {
 	headers, _ := ctx.Value(schemas.BifrostContextKeyProviderResponseHeaders).(map[string]string)

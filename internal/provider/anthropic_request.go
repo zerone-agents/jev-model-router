@@ -35,9 +35,12 @@ func (p *PreparedMessages) VerifiedInput(input int64) int64 {
 }
 
 func (p *PreparedMessages) Check(t routing.Target) error {
-	if t.Provider.EffectiveProtocol() == routing.ProtocolAnthropic {
+	switch t.Provider.EffectiveProtocol() {
+	case routing.ProtocolAnthropic:
 		_, err := p.nativeBody(t)
 		return err
+	case routing.ProtocolOpenAIResponses:
+		return routing.Fail("unsupported_request", "openai_responses upstream is not supported for messages")
 	}
 	r, err := p.chatRequest()
 	if err != nil {

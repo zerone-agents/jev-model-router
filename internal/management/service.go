@@ -200,8 +200,11 @@ func (s *Service) Execute(ctx context.Context, principal string, c Call) (Result
 					}
 				}
 				endpoint := strings.TrimRight(p.BaseURL, "/") + "/chat/completions"
-				if p.EffectiveProtocol() == routing.ProtocolAnthropic {
+				switch p.EffectiveProtocol() {
+				case routing.ProtocolAnthropic:
 					endpoint = strings.TrimRight(p.BaseURL, "/") + "/messages"
+				case routing.ProtocolOpenAIResponses:
+					endpoint = strings.TrimRight(p.BaseURL, "/") + "/responses"
 				}
 				result := Success(map[string]any{"version": cfg.Version, "resource": p, "api_key_masked": masked, "endpoint": endpoint}, time.Now())
 				if masked == nil {

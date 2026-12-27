@@ -91,7 +91,18 @@ func (c *Checks) TestModel(ctx context.Context, id string) (TestResult, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	_, e = c.Generator.Complete(ctx, target, provider.TestRequest())
+	if target.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses {
+		type responsesCompleter interface {
+			CompleteResponses(context.Context, routing.Target, *provider.PreparedResponses) (json.RawMessage, error)
+		}
+		if gen, ok := c.Generator.(responsesCompleter); ok {
+			_, e = gen.CompleteResponses(ctx, target, provider.TestResponsesRequest(16))
+		} else {
+			e = routing.Fail("unsupported_request", "responses generator unavailable")
+		}
+	} else {
+		_, e = c.Generator.Complete(ctx, target, provider.TestRequest())
+	}
 	result := TestResult{OK: e == nil, ConfigVersion: s.Version, DurationMillis: time.Since(start).Milliseconds()}
 	if e != nil {
 		result.Error = Failure(e).Error
