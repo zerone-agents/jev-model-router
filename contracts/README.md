@@ -301,7 +301,19 @@ a hard capacity guarantee. Exact overflow cannot be reinstated by that fallback.
 
 This entry uses a separate Anthropic error envelope, including top-level type:error, error.type/message and request_id on authentication failures. request-id equals X-Request-ID. See [compatibility documentation](../docs/compatibility.md#anthropic-messages-issue-23) for 400/401/403/404/405/413/422/429/500/502/503/504/529 mappings and streaming failures. Messages does not use the management envelope; sanitized upstream details appear in error.diagnostic.upstream_error.
 
-Generation providers accept `protocol: "openai" | "anthropic"`. Omitted protocol defaults to `openai`, including replacement writes; preserve it when editing an Anthropic provider. Reads return the effective protocol. Existing stored rows need no migration or version increment. `base_url` is the API prefix (for example `https://api.anthropic.com/v1`).
+Generation providers accept `protocol: "openai" | "anthropic" | "openai_responses"`. Omitted protocol defaults to `openai`, including replacement writes; preserve it when editing an Anthropic or OpenAI Responses provider. Reads return the effective protocol. Existing stored rows need no migration or version increment. `base_url` is the API prefix (for example `https://api.anthropic.com/v1` or `https://api.openai.com/v1`).
+
+## OpenAI Responses inference contract (PR-1)
+
+`POST /v1/responses` accepts inference Bearer credentials, returns `X-Request-ID`, enforces `MaxBodyBytes`, and supports native stateless passthrough (JSON and SSE) to `protocol: "openai_responses"` upstreams.
+
+- **Forced statelessness**: Outbound requests to `openai_responses` upstreams always set `"store": false`, even when the client omits `store`. Only `model` (rewritten to `upstream_name` on request, external model `ID` on response/SSE `model` and `response.model`) and `store: false` are modified.
+- **Local rejections (0 upstream calls)**:
+  - Duplicate JSON keys or invalid JSON return HTTP `400` (`invalid_request`).
+  - `store: true`, non-empty `previous_response_id`, `conversation`, `input` containing `item_reference`, and `background: true` return HTTP `422` (`unsupported_request`).
+  - Stateful routes (`GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`) return HTTP `501` (`unsupported_request`).
+- **PR-1 protocol isolation**: `/v1/chat/completions -> openai_responses`, `/v1/responses -> openai`, `/v1/responses -> anthropic`, and `/v1/messages -> openai_responses` are explicitly isolated across explicit selection, `auto` candidate filtering, Auto Fallback reselection, and health/connection probes (`models.test` and recovery probes send a minimal Responses probe request to `openai_responses` targets).
+- **Streaming**: Leading lifecycle events (`response.created`, `response.in_progress`) are buffered until semantic output arrives so pre-commit fallback exposes one `response.id` and monotonic `sequence_number`. Committed stream failures emit an in-stream `error` event without a success terminal. Reuse caching is disabled for Responses until PR-3.
 
 ## Playground browser generation
 

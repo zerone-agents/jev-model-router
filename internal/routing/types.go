@@ -10,8 +10,9 @@ import (
 type ProviderProtocol string
 
 const (
-	ProtocolOpenAI    ProviderProtocol = "openai"
-	ProtocolAnthropic ProviderProtocol = "anthropic"
+	ProtocolOpenAI          ProviderProtocol = "openai"
+	ProtocolAnthropic       ProviderProtocol = "anthropic"
+	ProtocolOpenAIResponses ProviderProtocol = "openai_responses"
 )
 
 func (p Provider) EffectiveProtocol() ProviderProtocol {

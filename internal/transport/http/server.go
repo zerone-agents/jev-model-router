@@ -93,6 +93,18 @@ func NewHandler(service *management.Service, store management.ConfigStore, plann
 			s.chat(w, r)
 			return
 		}
+		if r.URL.Path == "/v1/responses" {
+			if r.Method != "POST" {
+				writeResponsesError(w, routing.Fail("method_not_allowed", "POST required"))
+				return
+			}
+			s.responses(w, r)
+			return
+		}
+		if isResponsesStatefulPath(r.Method, r.URL.Path) {
+			writeResponsesNotImplemented(w)
+			return
+		}
 		writeError(w, routing.Fail("not_found", "endpoint unavailable"))
 	})
 }

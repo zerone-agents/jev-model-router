@@ -376,8 +376,11 @@ func (a fixedAccount) GetConfigForProvider(schemas.ModelProvider) (*schemas.Prov
 	}
 	// Provider BaseURL is the API prefix for either protocol.
 	path := "/chat/completions"
-	if a.protocol == routing.ProtocolAnthropic {
+	switch a.protocol {
+	case routing.ProtocolAnthropic:
 		path = "/messages"
+	case routing.ProtocolOpenAIResponses:
+		path = "/responses"
 	}
 	return &schemas.ProviderConfig{ProxyConfig: proxy, CustomProviderConfig: &schemas.CustomProviderConfig{
 		BaseProviderType: a.provider(),

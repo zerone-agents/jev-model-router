@@ -114,6 +114,17 @@ Text/system, HTTPS or base64 images, ordinary tools and tool result continuation
 
 SSE starts with unknown usage as `{}` and updates reported counts at the end; missing counts are never fabricated. This differs from strict Anthropic initial-usage requirements and has been tested with official SDK 0.52.0. A request with stop sequences fails if the upstream stop reason cannot identify whether/which sequence matched. SSE also has a 16 MiB decoded-frame total and 65536-frame limit; exceeding either fails explicitly without successful truncation. Errors use Anthropic shapes with Router `request-id`; midstream errors never emit a successful message_stop. Router does not retry; official SDK clients may retry by default, so set maxRetries/max_retries to 0 when proving a single upstream call. See [compatibility and limitations](../../docs/compatibility.md#anthropic-messages-issue-23) and [example](../../examples/anthropic-messages.mjs). This local SDK evidence does not establish compatibility with every deployment or model.
 
+## OpenAI Responses API
+
+Providers can be configured with `protocol: "openai_responses"` (with `base_url` as the API prefix such as `https://api.openai.com/v1`; `providers.get` reports the effective `/responses` endpoint). `models.test` and background recovery probes send a minimal stateless Responses request (`store: false`, `max_output_tokens`) instead of a Chat request.
+
+In PR-1, `POST /v1/responses` supports native stateless passthrough (JSON and SSE) to `openai_responses` upstreams using Bearer inference authentication:
+
+- Outbound requests always force `"store": false`. Only `model` and `store: false` are rewritten; responses and SSE events rewrite `model` / `response.model` back to the external model ID.
+- Stateful fields (`store: true`, non-empty `previous_response_id`, `conversation`, `input` containing `item_reference`, `background: true`) fail locally with HTTP `422` (`unsupported_request`) and 0 upstream calls. Duplicate JSON keys fail with HTTP `400` (`invalid_request`).
+- Stateful paths (`GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`) return HTTP `501` (`unsupported_request`) with 0 upstream calls.
+- Cross-protocol combinations (`/v1/chat/completions` ↔ `openai_responses`, `/v1/responses` → `openai` / `anthropic`, `/v1/messages` → `openai_responses`) are explicitly isolated across explicit selection, `auto`, Auto Fallback, and probes. Chat ⇄ Responses bidirectional conversion is planned for PR-2; reuse caching for Responses is planned for PR-3.
+
 ## Human dashboard
 
 When the user wants the management page, run `jev-router dashboard` against the running instance; use `--url` for an HTTP(S) root address or `--no-open` to return its URL without network access or a browser. It does not start the server. `serve` provides `/dashboard/` with embedded assets.

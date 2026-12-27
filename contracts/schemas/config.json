@@ -29,7 +29,8 @@
         "type": "string",
         "enum": [
           "openai",
-          "anthropic"
+          "anthropic",
+          "openai_responses"
         ],
         "default": "openai",
         "description": "Upstream wire protocol. Omission in replacement writes selects openai."
@@ -188,7 +189,8 @@
               "protocol": {
                 "enum": [
                   "openai",
-                  "anthropic"
+                  "anthropic",
+                  "openai_responses"
                 ]
               },
               "estimator_version": {
@@ -308,7 +310,8 @@
         "type": "string",
         "enum": [
           "openai",
-          "anthropic"
+          "anthropic",
+          "openai_responses"
         ],
         "default": "openai",
         "description": "Upstream wire protocol. Omission in replacement writes selects openai."

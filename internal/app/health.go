@@ -64,9 +64,20 @@ func (h *healthRuntime) test(ctx context.Context, id string, automatic bool) (ma
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, h.limits.Timeout)
 	defer cancel()
-	req := provider.TestRequest()
-	req.Options = map[string]json.RawMessage{"max_completion_tokens": json.RawMessage(jsonNumber(h.limits.MaxTokens))}
-	_, e = h.generator.Complete(ctx, t, req)
+	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses {
+		type responsesCompleter interface {
+			CompleteResponses(context.Context, routing.Target, *provider.PreparedResponses) (json.RawMessage, error)
+		}
+		if gen, ok := h.generator.(responsesCompleter); ok {
+			_, e = gen.CompleteResponses(ctx, t, provider.TestResponsesRequest(h.limits.MaxTokens))
+		} else {
+			e = routing.Fail("unsupported_request", "responses generator unavailable")
+		}
+	} else {
+		req := provider.TestRequest()
+		req.Options = map[string]json.RawMessage{"max_completion_tokens": json.RawMessage(jsonNumber(h.limits.MaxTokens))}
+		_, e = h.generator.Complete(ctx, t, req)
+	}
 	// Ignored probe failures still need a future retry; never manufacture failure observations.
 	after, _ := h.gate.Service.Get(t.HealthIdentity())
 	if e != nil && after.State == health.Isolated && after.AppliedSequence == before.AppliedSequence {

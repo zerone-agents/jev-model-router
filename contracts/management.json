@@ -286,7 +286,8 @@
                 "type": "string",
                 "enum": [
                   "openai",
-                  "anthropic"
+                  "anthropic",
+                  "openai_responses"
                 ],
                 "default": "openai"
               },
@@ -403,7 +404,8 @@
               "type": "string",
               "enum": [
                 "openai",
-                "anthropic"
+                "anthropic",
+                "openai_responses"
               ],
               "default": "openai"
             },
@@ -517,7 +519,8 @@
           "type": "string",
           "enum": [
             "openai",
-            "anthropic"
+            "anthropic",
+            "openai_responses"
           ],
           "default": "openai"
         },
@@ -608,7 +611,8 @@
               "type": "string",
               "enum": [
                 "openai",
-                "anthropic"
+                "anthropic",
+                "openai_responses"
               ],
               "default": "openai"
             },
@@ -927,7 +931,8 @@
                       "protocol": {
                         "enum": [
                           "openai",
-                          "anthropic"
+                          "anthropic",
+                          "openai_responses"
                         ]
                       },
                       "estimator_version": {
@@ -1151,7 +1156,8 @@
                     "protocol": {
                       "enum": [
                         "openai",
-                        "anthropic"
+                        "anthropic",
+                        "openai_responses"
                       ]
                     },
                     "estimator_version": {
@@ -1337,7 +1343,8 @@
                 "protocol": {
                   "enum": [
                     "openai",
-                    "anthropic"
+                    "anthropic",
+                    "openai_responses"
                   ]
                 },
                 "estimator_version": {
@@ -1509,7 +1516,8 @@
                     "protocol": {
                       "enum": [
                         "openai",
-                        "anthropic"
+                        "anthropic",
+                        "openai_responses"
                       ]
                     },
                     "estimator_version": {
