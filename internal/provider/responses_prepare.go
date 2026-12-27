@@ -304,11 +304,18 @@ func extractResponsesContentText(raw json.RawMessage) string {
 	return out.String()
 }
 
-// Check enforces protocol isolation and model capability flags for PR-1.
-// Cross-protocol Responses -> openai / anthropic are explicitly rejected here.
+// Check enforces protocol isolation, model capability flags, and (for Chat
+// Completions upstreams) strict lossless conversion validation.
+// Responses -> Anthropic stays explicitly isolated until P2.
 func (p *PreparedResponses) Check(t routing.Target) error {
-	if t.Provider.EffectiveProtocol() != routing.ProtocolOpenAIResponses {
-		return routing.Fail("unsupported_request", "native responses passthrough requires openai_responses upstream")
+	switch t.Provider.EffectiveProtocol() {
+	case routing.ProtocolOpenAIResponses:
+	case routing.ProtocolOpenAI:
+		if _, err := buildChatBodyFromResponses(t, p); err != nil {
+			return err
+		}
+	default:
+		return routing.Fail("unsupported_request", "responses endpoint does not support upstream protocol: "+string(t.Provider.EffectiveProtocol()))
 	}
 	if p.hasImages && !t.Model.Capabilities.Images {
 		return routing.Fail("unsupported_request", "model does not support images")

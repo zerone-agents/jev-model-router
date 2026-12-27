@@ -109,6 +109,9 @@ func (g *bifrostGenerator) complete(ctx context.Context, t routing.Target, r rou
 	defer bc.Cancel()
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
+	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses {
+		return completeChatViaResponses(bc, client, t, r)
+	}
 	req, e := encode(bc, t, r)
 	if e != nil {
 		return routing.Completion{}, e
@@ -154,6 +157,9 @@ func (g *bifrostGenerator) stream(ctx context.Context, t routing.Target, r routi
 	// aggregate at stream completion. Raw frames stay inside this adapter.
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
+	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses {
+		return streamChatViaResponses(bc, client, t, r, release)
+	}
 	req, e := encode(bc, t, r)
 	if e != nil {
 		bc.Cancel()

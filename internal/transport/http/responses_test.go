@@ -167,18 +167,16 @@ func TestResponsesStatefulRejectionsZeroUpstreamCalls(t *testing.T) {
 }
 
 func TestResponsesExplicitIsolationAndStreamFallback(t *testing.T) {
-	t.Run("explicit non-responses target rejected", func(t *testing.T) {
+	t.Run("explicit anthropic target still rejected until P2", func(t *testing.T) {
 		gen := &fakeResponsesGen{}
 		h := newResponsesTestHandler(baseResponsesSnapshot(), gen)
-		for _, model := range []string{"chat-only", "anth-only"} {
-			req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"`+model+`","input":"hi"}`))
-			req.Header.Set("Authorization", "Bearer test-inference")
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != 422 {
-				t.Fatalf("model %s: expected 422, got %d body=%s", model, rec.Code, rec.Body.String())
-			}
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"anth-only","input":"hi"}`))
+		req.Header.Set("Authorization", "Bearer test-inference")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 422 {
+			t.Fatalf("model anth-only: expected 422, got %d body=%s", rec.Code, rec.Body.String())
 		}
 		if gen.upstreamCalls.Load() != 0 {
 			t.Fatalf("expected 0 upstream calls, got %d", gen.upstreamCalls.Load())

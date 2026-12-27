@@ -138,21 +138,22 @@ func TestBidirectionalProtocolIsolation(t *testing.T) {
 		Model:    routing.Model{ID: "m-anth", ProviderID: "p-anth", UpstreamName: "claude", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000}},
 	}
 
-	// /v1/chat/completions -> openai_responses
+	// PR-2 enables Chat -> openai_responses and Responses -> openai.
 	chatReq := TestRequest()
-	if err := Check(respTarget, chatReq); err == nil {
-		t.Fatal("expected Chat Check to reject openai_responses target")
+	if err := Check(respTarget, chatReq); err != nil {
+		t.Fatalf("expected Chat Check to allow valid request to openai_responses target in PR-2, got %v", err)
 	}
-	if err := PrepareCheck(chatReq)(respTarget); err == nil {
-		t.Fatal("expected Chat PrepareCheck to reject openai_responses target")
+	if err := PrepareCheck(chatReq)(respTarget); err != nil {
+		t.Fatalf("expected Chat PrepareCheck to allow valid request to openai_responses target in PR-2, got %v", err)
 	}
+	// encode() is only used for Chat/Anthropic wire encoding; openai_responses uses stream/completeChatViaResponses.
 	bc := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 	defer bc.Cancel()
 	if _, err := encode(bc, respTarget, chatReq); err == nil {
 		t.Fatal("expected Chat encode to reject openai_responses target")
 	}
 
-	// /v1/messages -> openai_responses
+	// /v1/messages -> openai_responses remains isolated until P2.
 	msgPrep, err := PrepareMessages(json.RawMessage(`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`))
 	if err != nil {
 		t.Fatalf("PrepareMessages failed: %v", err)
@@ -161,13 +162,13 @@ func TestBidirectionalProtocolIsolation(t *testing.T) {
 		t.Fatal("expected Messages Check to reject openai_responses target")
 	}
 
-	// /v1/responses -> openai and anthropic
+	// /v1/responses -> openai enabled in PR-2; anthropic remains isolated until P2.
 	respPrep, err := PrepareResponses(json.RawMessage(`{"model":"m","input":"hi"}`))
 	if err != nil {
 		t.Fatalf("PrepareResponses failed: %v", err)
 	}
-	if err := respPrep.Check(chatTarget); err == nil {
-		t.Fatal("expected Responses Check to reject openai chat target")
+	if err := respPrep.Check(chatTarget); err != nil {
+		t.Fatalf("expected Responses Check to allow valid request to openai chat target in PR-2, got %v", err)
 	}
 	if err := respPrep.Check(anthTarget); err == nil {
 		t.Fatal("expected Responses Check to reject anthropic target")

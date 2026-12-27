@@ -80,7 +80,8 @@ func checkWire(target routing.Target, r routing.Request) error {
 		_, e := prepareAnthropicUpstream(ctx, target, r)
 		return e
 	case routing.ProtocolOpenAIResponses:
-		return routing.Fail("unsupported_request", "openai_responses upstream is not supported for chat completions")
+		_, e := buildResponsesBodyFromChat(target, r)
+		return e
 	}
 	ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
 	defer ctx.Cancel()

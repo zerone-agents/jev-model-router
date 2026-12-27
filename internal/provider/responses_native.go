@@ -56,6 +56,9 @@ func (g *bifrostGenerator) completeResponses(ctx context.Context, t routing.Targ
 	defer bc.Cancel()
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
+	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAI {
+		return completeResponsesViaChat(bc, client, t, p)
+	}
 	return completeNativeResponses(bc, client, t, p)
 }
 
@@ -72,6 +75,9 @@ func (g *bifrostGenerator) streamResponses(ctx context.Context, t routing.Target
 	bc := schemas.NewBifrostContext(ctx, time.Time{})
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
+	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAI {
+		return streamResponsesViaChat(bc, client, t, p, release)
+	}
 	return streamNativeResponses(bc, client, t, p, release)
 }
 
