@@ -379,3 +379,75 @@ func TestCompleteResponsesRejectsHTTP200StatusFailedBeforeHealth(t *testing.T) {
 		t.Fatalf("HTTP 200 status:failed must NOT mark target healthy, got %+v", state)
 	}
 }
+
+func TestCompleteResponsesStrictShapeAndStatusValidation(t *testing.T) {
+	rejectCases := []struct {
+		name string
+		body string
+	}{
+		{"empty object", `{}`},
+		{"chat completion payload", `{"id":"chatcmpl-1","object":"chat.completion","model":"upstream-resp","choices":[]}`},
+		{"status cancelled", `{"id":"resp_c","object":"response","model":"upstream-resp","status":"cancelled","output":[]}`},
+		{"status in_progress", `{"id":"resp_p","object":"response","model":"upstream-resp","status":"in_progress","output":[]}`},
+		{"status queued", `{"id":"resp_q","object":"response","model":"upstream-resp","status":"queued","output":[]}`},
+		{"missing status", `{"id":"resp_m","object":"response","model":"upstream-resp","output":[]}`},
+		{"missing output array", `{"id":"resp_o","object":"response","model":"upstream-resp","status":"completed"}`},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			g, err := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+			if err != nil {
+				t.Fatalf("New generator failed: %v", err)
+			}
+			bg := g.(*bifrostGenerator)
+			defer bg.Close()
+
+			var key [32]byte
+			key[0] = 2
+			hs := health.New(&observationStore{}, health.DefaultPolicy(), nil)
+			bg.SetHealth(hs)
+
+			tg, err := bg.Preparer(key)(context.Background(), responsesTarget(srv.URL+"/v1"))
+			if err != nil {
+				t.Fatalf("Preparer failed: %v", err)
+			}
+			defer tg.Prepared.Close()
+
+			if _, err = bg.CompleteResponses(context.Background(), tg, TestResponsesRequest(16)); err == nil {
+				t.Fatalf("expected %s to fail validation", tc.name)
+			}
+			state, _ := hs.Get(tg.HealthIdentity())
+			if state.State == health.Healthy {
+				t.Fatalf("%s must NOT mark target healthy, got %+v", tc.name, state)
+			}
+		})
+	}
+
+	t.Run("valid status incomplete passes", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"resp_inc","object":"response","model":"upstream-resp","status":"incomplete","output":[],"incomplete_details":{"reason":"max_output_tokens"}}`))
+		}))
+		defer srv.Close()
+
+		g, err := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+		if err != nil {
+			t.Fatalf("New generator failed: %v", err)
+		}
+		defer g.(*bifrostGenerator).Close()
+
+		out, err := g.(*bifrostGenerator).CompleteResponses(context.Background(), responsesTarget(srv.URL+"/v1"), TestResponsesRequest(16))
+		if err != nil {
+			t.Fatalf("expected valid status:incomplete to pass, got %v", err)
+		}
+		if !strings.Contains(string(out), `"status":"incomplete"`) || !strings.Contains(string(out), `"model":"public-resp"`) {
+			t.Fatalf("unexpected incomplete response: %s", string(out))
+		}
+	})
+}

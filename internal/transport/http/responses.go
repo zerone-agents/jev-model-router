@@ -175,7 +175,7 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 			return inference.AttemptResult{Err: e}
 		}
 		started = true
-		writeErr, inputTokens := writeResponsesStream(ctx, w, replay, first, s.limits.IdleTimeout)
+		inputTokens, writeErr := writeResponsesStream(ctx, w, replay, first, s.limits.IdleTimeout)
 		return inference.AttemptResult{Err: writeErr, Committed: true, InputTokens: prepared.VerifiedInput(inputTokens)}
 	})
 	if finalErr != nil && !started {
@@ -206,7 +206,7 @@ func responsesInputTokens(raw json.RawMessage) int64 {
 	return 0
 }
 
-func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream provider.ResponsesStream, first provider.ResponsesEvent, idle time.Duration) (error, int64) {
+func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream provider.ResponsesStream, first provider.ResponsesEvent, idle time.Duration) (int64, error) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	controller := http.NewResponseController(w)
@@ -227,7 +227,7 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 
 	var inputTokens int64
 	if err := send(first); err != nil {
-		return err, inputTokens
+		return inputTokens, err
 	}
 	if n := responsesInputTokens(first.Data); n > 0 {
 		inputTokens = n
@@ -244,11 +244,11 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 			if terminal {
 				if failed {
 					if failedErr != nil {
-						return failedErr, inputTokens
+						return inputTokens, failedErr
 					}
-					return routing.Fail("upstream_error", "upstream response failed"), inputTokens
+					return inputTokens, routing.Fail("upstream_error", "upstream response failed")
 				}
-				return nil, inputTokens
+				return inputTokens, nil
 			}
 			err = routing.Fail("upstream_error", "stream ended without completion")
 		}
@@ -257,13 +257,13 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 				b, _ := json.Marshal(errorBody(err))
 				_ = send(provider.ResponsesEvent{Type: "error", Data: b})
 			}
-			return err, inputTokens
+			return inputTokens, err
 		}
 		if terminal {
-			return routing.Fail("upstream_error", "event after Responses completion"), inputTokens
+			return inputTokens, routing.Fail("upstream_error", "event after Responses completion")
 		}
 		if err = send(e); err != nil {
-			return err, inputTokens
+			return inputTokens, err
 		}
 		if n := responsesInputTokens(e.Data); n > 0 {
 			inputTokens = n

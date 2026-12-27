@@ -268,9 +268,6 @@ func responsesRequestSummary(rawInput json.RawMessage) string {
 	}
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		if it.Role != "user" && !(it.Role == "" && it.Type == "message") {
-			continue
-		}
 		if it.Role != "user" {
 			continue
 		}

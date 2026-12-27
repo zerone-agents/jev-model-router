@@ -325,3 +325,73 @@ type deciderFunc func(context.Context, routing.DecisionConfig, routing.DecisionI
 func (f deciderFunc) Choose(ctx context.Context, c routing.DecisionConfig, in routing.DecisionInput) (routing.Decision, error) {
 	return f(ctx, c, in)
 }
+
+func TestResponsesFlatSSEErrorEndToEndNoFallback(t *testing.T) {
+	var primaryCalls, backupCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_flat\",\"model\":\"up-a\"}}\n\n" +
+				"event: error\ndata: {\"type\":\"error\",\"code\":\"invalid_request_error\",\"message\":\"bad\",\"sequence_number\":1}\n\n",
+		))
+	}))
+	defer primary.Close()
+
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{\"id\":\"resp_bak\",\"model\":\"up-b\",\"status\":\"completed\"}}\n\n"))
+	}))
+	defer backup.Close()
+
+	gen, err := provider.New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+	if err != nil {
+		t.Fatalf("provider.New failed: %v", err)
+	}
+	if closer, ok := gen.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	snap := routing.Snapshot{
+		Version:  1,
+		Decision: routing.DecisionConfig{BaseURL: "http://decision", Model: "jev", SecretRef: "env:DECISION"},
+		Providers: []routing.Provider{
+			{ID: "p-resp-1", BaseURL: primary.URL + "/v1", SecretRef: "env:K1", Protocol: routing.ProtocolOpenAIResponses},
+			{ID: "p-resp-2", BaseURL: backup.URL + "/v1", SecretRef: "env:K2", Protocol: routing.ProtocolOpenAIResponses},
+		},
+		Models: []routing.Model{
+			{ID: "resp-a", ProviderID: "p-resp-1", UpstreamName: "up-a", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000}},
+			{ID: "resp-b", ProviderID: "p-resp-2", UpstreamName: "up-b", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000}},
+		},
+	}
+	store := responsesTestStore{snapshot: snap}
+	planner := &routing.Planner{
+		Decider: deciderFunc(func(_ context.Context, _ routing.DecisionConfig, in routing.DecisionInput) (routing.Decision, error) {
+			return routing.Decision{ModelID: in.Candidates[0].ID}, nil
+		}),
+		Check:        provider.Check,
+		PrepareCheck: provider.PrepareCheck,
+	}
+	exec := &routing.Executor{Generator: gen}
+	auth := func(header string) (management.Principal, error) {
+		return management.Principal{ID: "inf", Role: "inference"}, nil
+	}
+	h := NewHandler(nil, store, planner, exec, auth, Limits{Fallback: inference.FallbackConfig{Enabled: true, MaxRetries: 1, Timeout: 5 * time.Second}})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"auto","input":"hi","stream":true}`))
+	req.Header.Set("Authorization", "Bearer test-inference")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for flat invalid_request_error SSE event, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if primaryCalls.Load() != 1 {
+		t.Fatalf("expected primary called 1 time, got %d", primaryCalls.Load())
+	}
+	if backupCalls.Load() != 0 {
+		t.Fatalf("expected backup called 0 times (no fallback on flat invalid_request_error), got %d", backupCalls.Load())
+	}
+}

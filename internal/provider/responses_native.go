@@ -104,7 +104,10 @@ func completeNativeResponses(ctx *schemas.BifrostContext, client *bifrost.Bifros
 
 func validateNonStreamResponses(raw json.RawMessage, secrets ...string) error {
 	var env struct {
+		ID     string          `json:"id"`
+		Object string          `json:"object"`
 		Status string          `json:"status"`
+		Output json.RawMessage `json:"output"`
 		Error  json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -113,11 +116,27 @@ func validateNonStreamResponses(raw json.RawMessage, secrets ...string) error {
 	if env.Status == "failed" || (len(env.Error) > 0 && !isRawNull(env.Error)) {
 		return responsesReportedError(raw, secrets...)
 	}
-	return nil
+	if env.Object != "response" || strings.TrimSpace(env.ID) == "" {
+		return nativeError(502)
+	}
+	var output []json.RawMessage
+	if len(env.Output) == 0 || isRawNull(env.Output) || json.Unmarshal(env.Output, &output) != nil {
+		return nativeError(502)
+	}
+	switch env.Status {
+	case "completed", "incomplete":
+		return nil
+	default:
+		return nativeError(502)
+	}
 }
 
 func responsesReportedError(raw []byte, secrets ...string) *routing.UpstreamError {
 	var envelope struct {
+		Code     any            `json:"code"`
+		Message  any            `json:"message"`
+		Param    any            `json:"param"`
+		Type     string         `json:"type"`
 		Error    map[string]any `json:"error"`
 		Response struct {
 			Error map[string]any `json:"error"`
@@ -125,10 +144,26 @@ func responsesReportedError(raw []byte, secrets ...string) *routing.UpstreamErro
 	}
 	errObj := map[string]any{}
 	if json.Unmarshal(raw, &envelope) == nil {
-		if len(envelope.Error) > 0 {
+		switch {
+		case len(envelope.Error) > 0:
 			errObj = envelope.Error
-		} else if len(envelope.Response.Error) > 0 {
+		case len(envelope.Response.Error) > 0:
 			errObj = envelope.Response.Error
+		default:
+			// Support flat SSE error payloads such as:
+			// {"type":"error","code":"invalid_request_error","message":"bad","sequence_number":1}
+			if envelope.Code != nil {
+				errObj["code"] = envelope.Code
+			}
+			if envelope.Message != nil {
+				errObj["message"] = envelope.Message
+			}
+			if envelope.Param != nil {
+				errObj["param"] = envelope.Param
+			}
+			if envelope.Type != "" && envelope.Type != "error" && envelope.Type != "response.failed" {
+				errObj["type"] = envelope.Type
+			}
 		}
 	}
 	reported := routing.ReportedErrorCode(errObj)
@@ -164,10 +199,9 @@ func responsesReportedError(raw []byte, secrets ...string) *routing.UpstreamErro
 		err.Body["code"] = reported
 		err.Body["type"] = reported
 	}
-	// Sanitize the entire error envelope (top-level or nested under response)
-	// before exposing any details or returning to callers.
-	var sanitizedTarget any = map[string]any{"error": errObj}
-	err.Details = routing.SanitizeUpstream(sanitizedTarget, secrets...)
+	// Sanitize the entire error envelope (top-level flat, top-level nested,
+	// or nested under response) before exposing any details or returning to callers.
+	err.Details = routing.SanitizeUpstream(map[string]any{"error": errObj}, secrets...)
 	return err
 }
 
@@ -200,6 +234,20 @@ func sanitizeResponsesErrorEvent(typ string, raw json.RawMessage, externalModel 
 			}
 		}
 		out["response"] = respOut
+		b, _ := json.Marshal(out)
+		return b, uErr
+	}
+	// Preserve flat structure when upstream sent a flat error event.
+	if _, hasNested := fields["error"]; !hasNested {
+		out := map[string]any{
+			"type":    "error",
+			"code":    uErr.Body["code"],
+			"message": uErr.Body["message"],
+			"param":   nil,
+		}
+		if seq, ok := fields["sequence_number"]; ok {
+			out["sequence_number"] = seq
+		}
 		b, _ := json.Marshal(out)
 		return b, uErr
 	}
