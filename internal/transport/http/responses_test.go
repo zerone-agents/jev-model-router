@@ -428,4 +428,20 @@ func TestResponsesUsageCalibrationExtraction(t *testing.T) {
 			t.Fatalf("expected invalidated usage when negative, got %+v", neg)
 		}
 	})
+
+	t.Run("ignores non-terminal event usage and rejects conflicting top vs nested usage", func(t *testing.T) {
+		var u responsesUsage
+		u.observeEvent("response.created", json.RawMessage(`{"response":{"usage":{"input_tokens":123}}}`))
+		u.observeEvent("response.in_progress", json.RawMessage(`{"response":{"usage":{"input_tokens":123}}}`))
+		u.observeEvent("response.completed", json.RawMessage(`{"response":{"status":"completed","output":[]}}`))
+		if u.verifiedInput() != 0 {
+			t.Fatalf("expected non-terminal usage ignored, got %d", u.verifiedInput())
+		}
+
+		var conflict responsesUsage
+		conflict.observeEvent("response.completed", json.RawMessage(`{"usage":{"input_tokens":1},"response":{"usage":{"input_tokens":2}}}`))
+		if !conflict.invalid || conflict.verifiedInput() != 0 {
+			t.Fatalf("expected conflicting top/nested usage invalidated, got %+v", conflict)
+		}
+	})
 }

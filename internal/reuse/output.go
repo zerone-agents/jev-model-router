@@ -74,7 +74,8 @@ func (o *response) observeResponses(b []byte) bool {
 	o.started = true
 	if m["type"] == "response.completed" {
 		resp := object(m["response"])
-		if resp == nil {
+		if resp == nil || resp["status"] != "completed" {
+			o.noTools = resp != nil && resp["status"] != nil
 			return false
 		}
 		return o.finalizeResponsesOutput(array(resp["output"]))

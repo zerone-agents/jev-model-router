@@ -61,4 +61,36 @@ func TestResponsesToolContinuationReuse(t *testing.T) {
 			t.Fatalf("expected SSE published, got %q", pub)
 		}
 	})
+
+	t.Run("rejects missing output, duplicate call_ids, and mismatched terminal status", func(t *testing.T) {
+		// Missing output field on function_call_output
+		tm := c.Begin(false)
+		tm.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"u"},{"type":"function_call","call_id":"c1","name":"t","arguments":"{}"},{"type":"function_call_output","call_id":"c1"}]}`), true)
+		if _, rep := tm.Lookup(false); rep.Reason != "unsupported_shape" {
+			t.Fatalf("expected unsupported_shape for missing output field, got %+v", rep)
+		}
+
+		// Duplicate call_id in function_call_output
+		td := c.Begin(false)
+		td.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"u"},{"type":"function_call","call_id":"c1","name":"t","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"a"},{"type":"function_call_output","call_id":"c1","output":"b"}]}`), true)
+		if _, rep := td.Lookup(false); rep.Reason != "unsupported_shape" {
+			t.Fatalf("expected unsupported_shape for duplicate output call_id, got %+v", rep)
+		}
+
+		// Duplicate call_id in published assistant output
+		tp := c.Begin(false)
+		tp.InputResponses([]byte(`{"model":"auto","input":"dup"}`), true)
+		tp.Observe([]byte(`{"id":"r_d","object":"response","status":"completed","output":[{"id":"f1","type":"function_call","call_id":"dup","name":"t","arguments":"{}"},{"id":"f2","type":"function_call","call_id":"dup","name":"t","arguments":"{}"}]}`))
+		if pub := tp.Complete(Decision{QueryID: "q-dup", Version: 1, Model: "m1", Target: "t1"}); pub != "invalid_tool_calls" {
+			t.Fatalf("expected invalid_tool_calls for duplicate call_id in output, got %q", pub)
+		}
+
+		// Outer event response.completed with inner status: incomplete must NOT publish
+		ti := c.Begin(false)
+		ti.InputResponses([]byte(`{"model":"auto","input":"mismatch"}`), true)
+		ti.Observe([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_i\",\"status\":\"incomplete\",\"output\":[{\"id\":\"fc_i\",\"type\":\"function_call\",\"call_id\":\"call_i\",\"name\":\"t\",\"arguments\":\"{}\"}]}}"))
+		if pub := ti.Complete(Decision{QueryID: "q-inc", Version: 1, Model: "m1", Target: "t1"}); pub != "no_tool_calls" && pub != "unsupported_output" {
+			t.Fatalf("expected no publish on mismatched inner status incomplete, got %q", pub)
+		}
+	})
 }

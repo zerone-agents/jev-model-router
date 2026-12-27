@@ -1,5 +1,6 @@
 import { CalibrationGrid } from "./calibration";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ChoicePicker } from "./ui/ChoicePicker";
 import {
   ErrorBox,
   Loading,
@@ -401,21 +402,76 @@ function formatProviderProtocol(protocol: string | undefined, lang: PageProps["l
   }
 }
 
-function ProviderDetails(props: PageProps & { providerId: string }) {
+export function ProviderDetails(
+  props: PageProps & { providerId: string; canEdit?: boolean },
+) {
+  const [refresh, setRefresh] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>(null);
   const state = useRead<{
-    resource: { base_url: string; protocol?: string };
+    version?: number;
+    resource: Record<string, unknown> & {
+      id?: string;
+      base_url: string;
+      protocol?: string;
+    };
     endpoint?: string;
     api_key_masked?: string | null;
-  }>(props, "providers.get", { id: props.providerId });
+  }>(props, "providers.get", { id: props.providerId }, refresh);
   if (state.loading) return <Loading />;
   if (state.error) return <ErrorBox error={state.error} lang={props.lang} />;
   if (!state.data) return null;
+  const current = state.data.resource.protocol || "openai";
+  const items = [
+    { value: "openai", label: formatProviderProtocol("openai", props.lang) },
+    {
+      value: "anthropic",
+      label: formatProviderProtocol("anthropic", props.lang),
+    },
+    {
+      value: "openai_responses",
+      label: formatProviderProtocol("openai_responses", props.lang),
+    },
+  ];
+  const saveProtocol = async (nextProtocol: string) => {
+    if (nextProtocol === current || !state.data) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = { ...state.data.resource, protocol: nextProtocol };
+      const attempt = new WriteAttempt(
+        prepareWrite(
+          "providers.put",
+          payload,
+          state.data.version ?? 0,
+          crypto.randomUUID(),
+        ),
+      );
+      await attempt.send(props.client);
+      setRefresh((v) => v + 1);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div className="provider-details">
       <div>
-        {text(props.lang, "Protocol", "协议")}:{" "}
-        {formatProviderProtocol(state.data.resource.protocol, props.lang)}
+        <span>{text(props.lang, "Protocol", "协议")}: </span>
+        {props.canEdit ? (
+          <ChoicePicker
+            label={text(props.lang, "Provider protocol", "供应商协议")}
+            value={current}
+            items={items}
+            disabled={saving}
+            onChange={(value) => void saveProtocol(value)}
+          />
+        ) : (
+          formatProviderProtocol(current, props.lang)
+        )}
       </div>
+      {error != null && <ErrorBox error={error} lang={props.lang} />}
       <div>Endpoint: {state.data.endpoint ?? state.data.resource.base_url}</div>
       <div>
         API Key:{" "}

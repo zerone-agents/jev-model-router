@@ -303,15 +303,18 @@ func (t *Turn) InputResponses(raw []byte, auto bool) {
 	}
 
 	// Detect trailing function_call_output items strictly matched to immediately
-	// preceding function_call items.
+	// preceding function_call items (unique 1:1 call_id pairing, output required).
 	end := len(items)
 	var outIDs []string
+	seenOut := map[string]bool{}
 	for end > 0 && object(items[end-1])["type"] == "function_call_output" {
-		cid := str(object(items[end-1])["call_id"])
-		if cid == "" {
+		outItem := object(items[end-1])
+		cid := str(outItem["call_id"])
+		if _, hasOutput := outItem["output"]; cid == "" || !hasOutput || seenOut[cid] {
 			t.report = Report{Status: "miss", Reason: "unsupported_shape"}
 			return
 		}
+		seenOut[cid] = true
 		outIDs = append(outIDs, cid)
 		end--
 	}
@@ -321,12 +324,14 @@ func (t *Turn) InputResponses(raw []byte, auto bool) {
 	} else {
 		callEnd := end
 		var wantIDs []string
+		seenWant := map[string]bool{}
 		for callEnd > 0 && object(items[callEnd-1])["type"] == "function_call" {
 			cid := str(object(items[callEnd-1])["call_id"])
-			if cid == "" {
+			if cid == "" || seenWant[cid] {
 				t.report = Report{Status: "miss", Reason: "unsupported_shape"}
 				return
 			}
+			seenWant[cid] = true
 			wantIDs = append(wantIDs, cid)
 			callEnd--
 		}
@@ -369,6 +374,7 @@ func (t *Turn) publish(msg obj, d Decision) string {
 	if t.responses {
 		items := array(msg["output"])
 		var ids []string
+		seen := map[string]bool{}
 		h := t.history
 		for _, it := range items {
 			item := object(it)
@@ -378,9 +384,10 @@ func (t *Turn) publish(msg obj, d Decision) string {
 			h = digest(t.scope.key, "item", h, item)
 			if item["type"] == "function_call" {
 				cid := str(item["call_id"])
-				if cid == "" {
+				if cid == "" || seen[cid] {
 					return "invalid_tool_calls"
 				}
+				seen[cid] = true
 				ids = append(ids, cid)
 			}
 		}

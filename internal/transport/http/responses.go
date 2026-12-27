@@ -195,6 +195,14 @@ type responsesUsage struct {
 	invalid bool
 }
 
+func (u *responsesUsage) observeEvent(eventType string, raw json.RawMessage) {
+	// Only extract calibration usage from terminal SSE events.
+	if eventType != "response.completed" && eventType != "response.incomplete" {
+		return
+	}
+	u.observe(raw)
+}
+
 func (u *responsesUsage) observe(raw json.RawMessage) {
 	if u.invalid || len(raw) == 0 {
 		return
@@ -208,41 +216,69 @@ func (u *responsesUsage) observe(raw json.RawMessage) {
 	if json.Unmarshal(raw, &env) != nil {
 		return
 	}
-	usageRaw := env.Usage
-	if (len(usageRaw) == 0 || string(usageRaw) == "null") && env.Response != nil {
-		usageRaw = env.Response.Usage
-	}
-	if len(usageRaw) == 0 || string(usageRaw) == "null" {
+	hasTop := len(env.Usage) > 0 && string(env.Usage) != "null"
+	hasNested := env.Response != nil && len(env.Response.Usage) > 0 && string(env.Response.Usage) != "null"
+	if !hasTop && !hasNested {
 		return
 	}
-	var parsed struct {
-		InputTokens *int64 `json:"input_tokens"`
-		Details     *struct {
-			CachedTokens *int64 `json:"cached_tokens"`
-		} `json:"input_tokens_details"`
+	parseUsage := func(usageRaw json.RawMessage) (*int64, *int64, bool) {
+		var parsed struct {
+			InputTokens *int64 `json:"input_tokens"`
+			Details     *struct {
+				CachedTokens *int64 `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
+		}
+		if json.Unmarshal(usageRaw, &parsed) != nil {
+			return nil, nil, false
+		}
+		var in, cached *int64
+		if parsed.InputTokens != nil {
+			if *parsed.InputTokens < 0 {
+				return nil, nil, false
+			}
+			v := *parsed.InputTokens
+			in = &v
+		}
+		if parsed.Details != nil && parsed.Details.CachedTokens != nil {
+			if *parsed.Details.CachedTokens < 0 {
+				return nil, nil, false
+			}
+			v := *parsed.Details.CachedTokens
+			cached = &v
+		}
+		if in != nil && cached != nil && *cached > *in {
+			return nil, nil, false
+		}
+		return in, cached, true
 	}
-	if json.Unmarshal(usageRaw, &parsed) != nil {
-		u.invalid = true
-		return
+	apply := func(in, cached *int64) bool {
+		if in != nil {
+			if u.input != nil && *u.input != *in {
+				return false
+			}
+			u.input = in
+		}
+		if cached != nil {
+			if u.cached != nil && *u.cached != *cached {
+				return false
+			}
+			u.cached = cached
+		}
+		return !(u.input != nil && u.cached != nil && *u.cached > *u.input)
 	}
-	if parsed.InputTokens != nil {
-		if *parsed.InputTokens < 0 || (u.input != nil && *u.input != *parsed.InputTokens) {
+	if hasTop {
+		in, cached, ok := parseUsage(env.Usage)
+		if !ok || !apply(in, cached) {
 			u.invalid = true
 			return
 		}
-		v := *parsed.InputTokens
-		u.input = &v
 	}
-	if parsed.Details != nil && parsed.Details.CachedTokens != nil {
-		if *parsed.Details.CachedTokens < 0 || (u.cached != nil && *u.cached != *parsed.Details.CachedTokens) {
+	if hasNested {
+		in, cached, ok := parseUsage(env.Response.Usage)
+		if !ok || !apply(in, cached) {
 			u.invalid = true
 			return
 		}
-		v := *parsed.Details.CachedTokens
-		u.cached = &v
-	}
-	if u.input != nil && u.cached != nil && *u.cached > *u.input {
-		u.invalid = true
 	}
 }
 
@@ -282,7 +318,7 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 	if err := send(first); err != nil {
 		return usage.verifiedInput(), err
 	}
-	usage.observe(first.Data)
+	usage.observeEvent(first.Type, first.Data)
 	terminal := first.Terminal
 	failed := first.Failed
 	failedErr := first.Err
@@ -316,7 +352,7 @@ func writeResponsesStream(ctx context.Context, w http.ResponseWriter, stream pro
 		if err = send(e); err != nil {
 			return usage.verifiedInput(), err
 		}
-		usage.observe(e.Data)
+		usage.observeEvent(e.Type, e.Data)
 		terminal = e.Terminal
 		failed = e.Failed
 		failedErr = e.Err
