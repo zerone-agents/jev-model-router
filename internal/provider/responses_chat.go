@@ -1014,17 +1014,8 @@ func validateResponsesReasoningItem(encryptedContent string, summary []any, cont
 	if len(summary) > 0 {
 		return routing.Fail("upstream_error", "reasoning summary cannot be mapped to Chat reasoning_content")
 	}
-	for _, rawPart := range content {
-		var part struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(rawPart, &part) != nil {
-			return routing.Fail("upstream_error", "invalid reasoning content part")
-		}
-		if part.Type == "reasoning_text" || part.Text != "" {
-			return routing.Fail("upstream_error", "reasoning body cannot be mapped to Chat Completions")
-		}
+	if len(content) > 0 {
+		return routing.Fail("upstream_error", "reasoning content cannot be mapped to Chat Completions")
 	}
 	return nil
 }

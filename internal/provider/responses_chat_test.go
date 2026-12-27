@@ -200,7 +200,7 @@ func TestResponsesToChatSSEParallelToolIndexesAndCallID(t *testing.T) {
 				"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":3,\"item_id\":\"fc_item_A\",\"output_index\":0,\"delta\":\"{\\\"x\\\":1\"}\n\n" +
 				"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":4,\"item_id\":\"fc_item_B\",\"output_index\":1,\"delta\":\"{\\\"y\\\":2}\"}\n\n" +
 				"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":5,\"item_id\":\"fc_item_A\",\"output_index\":0,\"delta\":\"}\"}\n\n" +
-				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":6,\"response\":{\"id\":\"resp_par\",\"created_at\":1,\"model\":\"upstream-resp\",\"status\":\"completed\",\"output\":[]}}\n\n",
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":6,\"response\":{\"id\":\"resp_par\",\"created_at\":1,\"model\":\"upstream-resp\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_item_A\",\"type\":\"function_call\",\"call_id\":\"call_A\",\"name\":\"tool_a\",\"arguments\":\"{\\\"x\\\":1}\"},{\"id\":\"fc_item_B\",\"type\":\"function_call\",\"call_id\":\"call_B\",\"name\":\"tool_b\",\"arguments\":\"{\\\"y\\\":2}\"}]}}\n\n",
 		))
 	}))
 	defer srv.Close()
@@ -629,6 +629,99 @@ func TestPR176ReviewFixes(t *testing.T) {
 		_ = json.Unmarshal([]byte(`{"model":"public-resp","messages":[{"role":"user","name":"alice","content":"hi"}]}`), &badName)
 		if _, err := buildResponsesBodyFromChat(respTg, badName); err == nil {
 			t.Fatal("expected unconsumed message.name to be rejected")
+		}
+	})
+
+	t.Run("6. opened tool missing or duplicated in completed.output fails", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sse  string
+		}{
+			{
+				name: "missing opened tool in completed.output",
+				sse: "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"\"}}\n\n" +
+					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":1,\"item_id\":\"fc_1\",\"delta\":\"{\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"r_miss\",\"created_at\":1,\"status\":\"completed\",\"output\":[]}}\n\n",
+			},
+			{
+				name: "duplicate item_id in completed.output",
+				sse: "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"t\",\"arguments\":\"\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"r_dup\",\"created_at\":1,\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"arguments\":\"{}\"},{\"id\":\"fc_1\",\"type\":\"function_call\",\"arguments\":\"{}\"}]}}\n\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte(tc.sse))
+				}))
+				defer srv.Close()
+				g, _ := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+				defer g.(*bifrostGenerator).Close()
+				var req routing.Request
+				_ = json.Unmarshal([]byte(`{"model":"public-resp","messages":[{"role":"user","content":"hi"}],"stream":true}`), &req)
+				st, err := g.(*bifrostGenerator).Stream(context.Background(), responsesTarget(srv.URL+"/v1"), req)
+				if err != nil {
+					t.Fatalf("Stream failed: %v", err)
+				}
+				defer st.Close()
+				sawErr, sawFinish := false, false
+				for {
+					ev, err := st.Next(context.Background())
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						sawErr = true
+						break
+					}
+					for _, ch := range ev.Choices {
+						if ch.FinishReason != nil {
+							sawFinish = true
+						}
+					}
+				}
+				if !sawErr || sawFinish {
+					t.Fatalf("expected error and no finish_reason for %s, got sawErr=%v sawFinish=%v", tc.name, sawErr, sawFinish)
+				}
+			})
+		}
+	})
+
+	t.Run("7. unknown reasoning content block type rejected in JSON and SSE", func(t *testing.T) {
+		raw := `{"id":"r_unk","object":"response","status":"completed","output":[{"id":"rs_1","type":"reasoning","content":[{"type":"future_reasoning","data":"x"}]}]}`
+		if _, err := convertResponsesToChatCompletion(json.RawMessage(raw), "m"); err == nil {
+			t.Fatal("expected JSON error for unknown reasoning content block type")
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(
+				"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"content\":[{\"type\":\"future_reasoning\",\"data\":\"x\"}]}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"r_unk\",\"created_at\":1,\"status\":\"completed\",\"output\":[{\"id\":\"rs_1\",\"type\":\"reasoning\",\"content\":[{\"type\":\"future_reasoning\",\"data\":\"x\"}]}]}}\n\n",
+			))
+		}))
+		defer srv.Close()
+		g, _ := New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+		defer g.(*bifrostGenerator).Close()
+		var req routing.Request
+		_ = json.Unmarshal([]byte(`{"model":"public-resp","messages":[{"role":"user","content":"hi"}],"stream":true}`), &req)
+		st, err := g.(*bifrostGenerator).Stream(context.Background(), responsesTarget(srv.URL+"/v1"), req)
+		if err != nil {
+			t.Fatalf("Stream failed: %v", err)
+		}
+		defer st.Close()
+		sawErr := false
+		for {
+			_, err := st.Next(context.Background())
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				sawErr = true
+				break
+			}
+		}
+		if !sawErr {
+			t.Fatal("expected SSE error for unknown reasoning content block type")
 		}
 	})
 }

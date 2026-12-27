@@ -978,6 +978,7 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 			if json.Unmarshal(ev.Data, &body) != nil {
 				return routing.Event{}, nativeError(502)
 			}
+			seenTools := make(map[string]bool, len(s.tools))
 			for _, item := range body.Response.Output {
 				switch item.Type {
 				case "reasoning":
@@ -985,6 +986,10 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 						return routing.Event{}, err
 					}
 				case "function_call":
+					if seenTools[item.ID] {
+						return routing.Event{}, routing.Fail("upstream_error", "duplicate function_call item in stream completion: "+item.ID)
+					}
+					seenTools[item.ID] = true
 					patch, err := s.reconcileArgs(item.ID, item.Arguments)
 					if err != nil {
 						return routing.Event{}, err
@@ -995,6 +1000,11 @@ func (s *responsesToChatStream) Next(ctx context.Context) (routing.Event, error)
 				case "message":
 				default:
 					return routing.Event{}, routing.Fail("upstream_error", "unsupported Responses output item type: "+item.Type)
+				}
+			}
+			for id := range s.tools {
+				if !seenTools[id] {
+					return routing.Event{}, routing.Fail("upstream_error", "opened function_call item missing from stream completion: "+id)
 				}
 			}
 			finish := "stop"

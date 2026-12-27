@@ -1,7 +1,6 @@
 package httptransport
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +23,15 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 	chatUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		body := string(b)
+		if strings.Contains(body, `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(
+				"data: {\"id\":\"chat_s\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"fwd-sse-ok\"}}]}\n\n" +
+					"data: {\"id\":\"chat_s\",\"created\":1,\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+					"data: [DONE]\n\n",
+			))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(body, `"role":"tool"`) && strings.Contains(body, `"call_1"`) && strings.Contains(body, `"ok"`) && strings.Contains(body, `"hello"`) {
 			_, _ = w.Write([]byte(`{"id":"chat_2","created":2,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"replayed-ok"}}]}`))
@@ -34,15 +42,30 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 	defer chatUpstream.Close()
 
 	respUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(
-			"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"in_progress\",\"output\":[]}}\n\n" +
-				"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"\"}}\n\n" +
-				"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":2,\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\"}}\n\n" +
-				"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"sequence_number\":3,\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"{}\"}\n\n" +
-				"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":4,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"{}\",\"status\":\"completed\"}}\n\n" +
-				"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":5,\"response\":{\"id\":\"resp_1\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"{}\",\"status\":\"completed\"}]}}\n\n",
-		))
+		b, _ := io.ReadAll(r.Body)
+		body := string(b)
+		if strings.Contains(body, `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(
+				"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"in_progress\",\"output\":[]}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"\"}}\n\n" +
+					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":2,\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\"}\n\n" +
+					"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"sequence_number\":3,\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"{}\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":4,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"{}\",\"status\":\"completed\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":5,\"response\":{\"id\":\"resp_1\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"{}\",\"status\":\"completed\"}]}}\n\n",
+			))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body, "native hello") {
+			_, _ = w.Write([]byte(`{"id":"resp_nat","object":"response","created_at":1,"model":"resp-up","status":"completed","output":[{"id":"msg_n","type":"message","role":"assistant","content":[{"type":"output_text","text":"native-ok"}]}]}`))
+			return
+		}
+		if strings.Contains(body, "function_call_output") && strings.Contains(body, "call_rev_1") && strings.Contains(body, "rev-ok") {
+			_, _ = w.Write([]byte(`{"id":"resp_r2","object":"response","created_at":2,"model":"resp-up","status":"completed","output":[{"id":"msg_r2","type":"message","role":"assistant","content":[{"type":"output_text","text":"rev-replayed-ok"}]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"resp_r1","object":"response","created_at":1,"model":"resp-up","status":"completed","output":[{"id":"fc_rev_1","type":"function_call","call_id":"call_rev_1","name":"tool_1","arguments":"{}","status":"completed"}]}`))
 	}))
 	defer respUpstream.Close()
 
@@ -73,9 +96,8 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 	defer srv.Close()
 
 	cmd := exec.Command("node", "testdata/openai-responses-sdk.mjs")
-	_ = json.RawMessage(nil)
 	cmd.Env = append(os.Environ(),
-		"NODE_PATH="+root+"/node_modules",
+		"JEV_TEST_OPENAI_SDK_ROOT="+root,
 		"JEV_BASE_URL="+srv.URL+"/v1",
 		"JEV_API_KEY=test-inference",
 		"JEV_CHAT_MODEL=chat-m",
