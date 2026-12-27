@@ -93,8 +93,18 @@ func TestResponsesToolContinuationReuse(t *testing.T) {
 			t.Fatalf("expected no publish on mismatched inner status incomplete, got %q", pub)
 		}
 
-		// output: null, boolean, number, object must miss reuse; output: "" must still work
-		for _, bad := range []string{`null`, `true`, `123`, `{}`} {
+		// output: null, boolean, number, object, or invalid array blocks must miss reuse; output: "" and valid content blocks must still work
+		for _, bad := range []string{
+			`null`,
+			`true`,
+			`123`,
+			`{}`,
+			`[false]`,
+			`[null]`,
+			`[{}]`,
+			`[{"type":"input_text"}]`,
+			`[{"type":"unknown","text":"x"}]`,
+		} {
 			tb := c.Begin(false)
 			tb.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"call tool_1"},{"id":"fc_1","type":"function_call","call_id":"call_1","name":"tool_1","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":`+bad+`}]}`), true)
 			if _, rep := tb.Lookup(false); rep.Reason != "unsupported_shape" {
@@ -107,11 +117,13 @@ func TestResponsesToolContinuationReuse(t *testing.T) {
 		if pub := te0.Complete(Decision{QueryID: "q-e0", Version: 1, Model: "m1", Target: "t1"}); pub != "published" {
 			t.Fatalf("expected published, got %q", pub)
 		}
-		te1 := c.Begin(false)
-		te1.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"empty out"},{"id":"fc_e0","type":"function_call","call_id":"call_e0","name":"t","arguments":"{}"},{"type":"function_call_output","call_id":"call_e0","output":""}]}`), true)
-		l, rep := te1.Lookup(false)
-		if rep.Status != "miss" || rep.Reason != "" || l.Model != "m1" {
-			t.Fatalf("expected output:\"\" to still hit reuse, got lookup=%+v report=%+v", l, rep)
+		for _, valid := range []string{`""`, `[{"type":"input_text","text":"ok"}]`} {
+			te1 := c.Begin(false)
+			te1.InputResponses([]byte(`{"model":"auto","input":[{"role":"user","content":"empty out"},{"id":"fc_e0","type":"function_call","call_id":"call_e0","name":"t","arguments":"{}"},{"type":"function_call_output","call_id":"call_e0","output":`+valid+`}]}`), true)
+			l, rep := te1.Lookup(false)
+			if rep.Status != "miss" || rep.Reason != "" || l.Model != "m1" {
+				t.Fatalf("expected output=%s to hit reuse, got lookup=%+v report=%+v", valid, l, rep)
+			}
 		}
 	})
 }

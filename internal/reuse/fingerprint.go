@@ -260,6 +260,32 @@ func (t *Turn) calls(ids []string) Digest {
 	return digest(t.scope.key, "ids", a)
 }
 
+func validResponsesOutput(val any) bool {
+	switch v := val.(type) {
+	case string:
+		return true
+	case []any:
+		for _, elem := range v {
+			block := object(elem)
+			if block == nil {
+				return false
+			}
+			typ := str(block["type"])
+			switch typ {
+			case "input_text", "output_text", "text":
+				if _, ok := block["text"].(string); !ok {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 // InputResponses tracks stateless Responses API tool continuations under an
 // isolated protocol domain so it never collides with Chat or Messages caches.
 func (t *Turn) InputResponses(raw []byte, auto bool) {
@@ -311,9 +337,7 @@ func (t *Turn) InputResponses(raw []byte, auto bool) {
 		outItem := object(items[end-1])
 		cid := str(outItem["call_id"])
 		outVal, hasOutput := outItem["output"]
-		_, isStr := outVal.(string)
-		_, isArr := outVal.([]any)
-		if cid == "" || !hasOutput || (!isStr && !isArr) || seenOut[cid] {
+		if cid == "" || !hasOutput || !validResponsesOutput(outVal) || seenOut[cid] {
 			t.report = Report{Status: "miss", Reason: "unsupported_shape"}
 			return
 		}

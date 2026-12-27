@@ -294,3 +294,65 @@ it("syncs expected_version across protocol -> description and description -> pro
     ]),
   );
 });
+
+it("does not advance stale provider snapshot version when external advance base does not match", async () => {
+  const writes: { expected: number; base_url: string }[] = [];
+  const client = {
+    call: vi.fn(async (cap: string, body: Record<string, unknown>) => {
+      if (cap === "providers.get") {
+        return {
+          ok: true,
+          warnings: [],
+          meta: { operation_id: "op-p", timestamp: "", schema_version: "1" },
+          data: {
+            version: 3,
+            resource: {
+              id: "p1",
+              base_url: "https://old.example.com/v1",
+              protocol: "openai",
+              secret_ref: "env:KEY",
+            },
+            endpoint: "https://old.example.com/v1/chat/completions",
+            api_key_masked: "sk-1***",
+          },
+        };
+      }
+      if (cap === "providers.put") {
+        writes.push({
+          expected: body.expected_version as number,
+          base_url: (body.input as { base_url: string }).base_url,
+        });
+        return {
+          ok: true,
+          warnings: [],
+          meta: { operation_id: "op-wp", timestamp: "", schema_version: "1" },
+          data: { version: 4, resource: body.input },
+        };
+      }
+      throw new Error(`unexpected ${cap}`);
+    }),
+  } as unknown as Client;
+
+  render(
+    <ProviderDetails
+      client={client}
+      lang="en"
+      providerId="p1"
+      canEdit={true}
+      advance={{ from: 10, to: 11 }}
+      onError={() => {}}
+    />,
+  );
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Provider protocol" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitemradio", { name: /openai_responses/ }),
+  );
+  await waitFor(() =>
+    expect(writes).toEqual([
+      { expected: 3, base_url: "https://old.example.com/v1" },
+    ]),
+  );
+});

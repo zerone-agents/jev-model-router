@@ -13,6 +13,7 @@ import { text } from "./i18n";
 import { WriteAttempt, prepareWrite, descriptionInput } from "./edit";
 import type { Model, Resource } from "./pages";
 type Snapshot = { version: number; text: string; model?: Model };
+type VersionAdvance = { from: number; to: number };
 type Props = PageProps & {
   canEdit: boolean;
   canEditProvider?: boolean;
@@ -107,6 +108,9 @@ function Editor(props: Props & { initial: Snapshot }) {
   const [snapshot, setSnapshot] = useState(props.initial);
   const [draft, setDraft] = useState(props.initial.text);
   const [attempt, setAttempt] = useState<WriteAttempt | null>(null);
+  const [providerAdvance, setProviderAdvance] = useState<VersionAdvance | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [notice, setNotice] = useState<"saved" | "reloaded" | null>(null);
@@ -152,6 +156,10 @@ function Editor(props: Props & { initial: Snapshot }) {
       const result = await job.send<{ version: number }>(client);
       if (!alive.current) return;
       const submitted = JSON.parse(job.write.serialized).input;
+      const fromVersion = JSON.parse(job.write.serialized).expected_version as number;
+      if (snapshot.model) {
+        setProviderAdvance({ from: fromVersion, to: result.data.version });
+      }
       setSnapshot({
         ...snapshot,
         version: result.data.version,
@@ -250,10 +258,10 @@ function Editor(props: Props & { initial: Snapshot }) {
               key={snapshot.model.provider_id}
               providerId={snapshot.model.provider_id}
               canEdit={props.canEditProvider ?? false}
-              version={snapshot.version}
-              onVersion={(nextVersion) =>
+              advance={providerAdvance}
+              onVersionAdvance={({ from, to }) =>
                 setSnapshot((s) =>
-                  nextVersion > s.version ? { ...s, version: nextVersion } : s,
+                  s.version === from ? { ...s, version: to } : s,
                 )
               }
             />
@@ -414,13 +422,14 @@ export function ProviderDetails(
   props: PageProps & {
     providerId: string;
     canEdit?: boolean;
-    version?: number;
-    onVersion?: (version: number) => void;
+    advance?: VersionAdvance | null;
+    onVersionAdvance?: (advance: VersionAdvance) => void;
   },
 ) {
   const [refresh, setRefresh] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [advancedVersion, setAdvancedVersion] = useState<number | null>(null);
   const state = useRead<{
     version?: number;
     resource: Record<string, unknown> & {
@@ -431,11 +440,22 @@ export function ProviderDetails(
     endpoint?: string;
     api_key_masked?: string | null;
   }>(props, "providers.get", { id: props.providerId }, refresh);
+  const loadedVersion = state.data?.version;
+  useEffect(() => {
+    setAdvancedVersion(null);
+  }, [loadedVersion]);
+  useEffect(() => {
+    if (!props.advance) return;
+    setAdvancedVersion((cur) => {
+      const base = cur ?? loadedVersion;
+      return base === props.advance!.from ? props.advance!.to : cur;
+    });
+  }, [props.advance, loadedVersion]);
   if (state.loading) return <Loading />;
   if (state.error) return <ErrorBox error={state.error} lang={props.lang} />;
   if (!state.data) return null;
   const current = state.data.resource.protocol || "openai";
-  const effectiveVersion = Math.max(state.data.version ?? 0, props.version ?? 0);
+  const effectiveVersion = advancedVersion ?? loadedVersion ?? 0;
   const items = [
     { value: "openai", label: formatProviderProtocol("openai", props.lang) },
     {
@@ -462,7 +482,10 @@ export function ProviderDetails(
         ),
       );
       const result = await attempt.send<{ version: number }>(props.client);
-      props.onVersion?.(result.data.version);
+      props.onVersionAdvance?.({
+        from: effectiveVersion,
+        to: result.data.version,
+      });
       setRefresh((v) => v + 1);
     } catch (e) {
       setError(e);
