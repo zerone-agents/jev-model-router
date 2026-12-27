@@ -46,6 +46,14 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		body := string(b)
 		if strings.Contains(body, `"stream":true`) {
 			w.Header().Set("Content-Type", "text/event-stream")
+			if strings.Contains(body, "native stream") {
+				_, _ = w.Write([]byte(
+					"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_ns\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"in_progress\",\"output\":[]}}\n\n" +
+						"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_ns\",\"output_index\":0,\"content_index\":0,\"delta\":\"native-sse-ok\"}\n\n" +
+						"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_ns\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_ns\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"native-sse-ok\"}]}]}}\n\n",
+				))
+				return
+			}
 			_, _ = w.Write([]byte(
 				"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"created_at\":1,\"model\":\"resp-up\",\"status\":\"in_progress\",\"output\":[]}}\n\n" +
 					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"tool_1\",\"arguments\":\"\"}}\n\n" +
@@ -59,6 +67,14 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(body, "native hello") {
 			_, _ = w.Write([]byte(`{"id":"resp_nat","object":"response","created_at":1,"model":"resp-up","status":"completed","output":[{"id":"msg_n","type":"message","role":"assistant","content":[{"type":"output_text","text":"native-ok"}]}]}`))
+			return
+		}
+		if strings.Contains(body, "function_call_output") && strings.Contains(body, "call_nat_1") && strings.Contains(body, "nat-result") {
+			_, _ = w.Write([]byte(`{"id":"resp_nt2","object":"response","created_at":2,"model":"resp-up","status":"completed","output":[{"id":"msg_nt2","type":"message","role":"assistant","content":[{"type":"output_text","text":"native-replayed-ok"}]}]}`))
+			return
+		}
+		if strings.Contains(body, "native tool call") {
+			_, _ = w.Write([]byte(`{"id":"resp_nt1","object":"response","created_at":1,"model":"resp-up","status":"completed","output":[{"id":"fc_nat_1","type":"function_call","call_id":"call_nat_1","name":"nat_tool","arguments":"{}","status":"completed"}]}`))
 			return
 		}
 		if strings.Contains(body, "function_call_output") && strings.Contains(body, "call_rev_1") && strings.Contains(body, "rev-ok") {

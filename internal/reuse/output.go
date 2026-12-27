@@ -24,7 +24,15 @@ func (t *Turn) Observe(b []byte) {
 		return
 	}
 	t.remaining -= int64(len(b))
-	if t.remaining < 0 || t.output.terminal || !t.output.observe(bytes.TrimSpace(b), t.native) {
+	ok := false
+	if t.remaining >= 0 && !t.output.terminal {
+		if t.responses {
+			ok = t.output.observeResponses(bytes.TrimSpace(b))
+		} else {
+			ok = t.output.observe(bytes.TrimSpace(b), t.native)
+		}
+	}
+	if !ok {
 		t.eligible = false
 		switch {
 		case t.remaining < 0:
@@ -36,6 +44,60 @@ func (t *Turn) Observe(b []byte) {
 		}
 		t.output = response{}
 	}
+}
+
+func (o *response) observeResponses(b []byte) bool {
+	var body []byte
+	if bytes.HasPrefix(b, []byte("event: ")) {
+		_, data, ok := bytes.Cut(b, []byte("\ndata: "))
+		if !ok {
+			return false
+		}
+		body = data
+	} else if bytes.HasPrefix(b, []byte("data: ")) {
+		body = b[6:]
+	} else {
+		if o.started {
+			return false
+		}
+		m := object(decode(b))
+		if m == nil || m["object"] != "response" || m["status"] != "completed" {
+			o.noTools = m != nil && m["status"] != nil
+			return false
+		}
+		return o.finalizeResponsesOutput(array(m["output"]))
+	}
+	m := object(decode(body))
+	if m == nil {
+		return false
+	}
+	o.started = true
+	if m["type"] == "response.completed" {
+		resp := object(m["response"])
+		if resp == nil {
+			return false
+		}
+		return o.finalizeResponsesOutput(array(resp["output"]))
+	}
+	return true
+}
+
+func (o *response) finalizeResponsesOutput(items []any) bool {
+	hasTool := false
+	for _, it := range items {
+		if object(it)["type"] == "function_call" {
+			hasTool = true
+			break
+		}
+	}
+	if !hasTool {
+		o.noTools = true
+		return false
+	}
+	o.msg = obj{"output": items}
+	o.finished = true
+	o.terminal = true
+	return true
 }
 
 // Complete reports publication separately from the lookup on this request.

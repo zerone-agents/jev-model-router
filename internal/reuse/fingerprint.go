@@ -182,17 +182,17 @@ func (s Scope) Begin(inspect bool) *Turn {
 }
 
 type Turn struct {
-	queryID                           string
-	output                            response
-	skip                              string
-	origin                            *Decision
-	scope                             Scope
-	gen                               uint64
-	inspect, native, signed, eligible bool
-	history                           Digest
-	key                               Key
-	report                            Report
-	remaining                         int64
+	queryID                                      string
+	output                                       response
+	skip                                         string
+	origin                                       *Decision
+	scope                                        Scope
+	gen                                          uint64
+	inspect, native, responses, signed, eligible bool
+	history                                      Digest
+	key                                          Key
+	report                                       Report
+	remaining                                    int64
 }
 
 func (t *Turn) Input(raw []byte, auto, native bool) {
@@ -259,9 +259,136 @@ func (t *Turn) calls(ids []string) Digest {
 	}
 	return digest(t.scope.key, "ids", a)
 }
+
+// InputResponses tracks stateless Responses API tool continuations under an
+// isolated protocol domain so it never collides with Chat or Messages caches.
+func (t *Turn) InputResponses(raw []byte, auto bool) {
+	if t == nil {
+		return
+	}
+	t.responses = true
+	t.report = Report{Status: "not_applicable", Reason: "new_input"}
+	c := t.scope.Cache
+	if !c.cfg.Enabled {
+		t.report = Report{Status: "disabled"}
+		return
+	}
+	if !auto {
+		t.report.Reason = "explicit"
+		return
+	}
+	t.remaining = t.scope.limit - int64(len(raw))
+	root := object(decode(raw))
+	if root == nil || t.remaining <= 0 {
+		t.report = Report{Status: "miss", Reason: "unsupported_shape"}
+		return
+	}
+	t.scope.key = digest(t.scope.key, "protocol", "responses")
+	inst, exists := root["instructions"]
+	t.history = digest(t.scope.key, "instructions", exists, inst)
+
+	var items []any
+	switch inp := root["input"].(type) {
+	case string:
+		items = []any{obj{"role": "user", "content": inp}}
+	case []any:
+		items = inp
+	default:
+		t.report = Report{Status: "miss", Reason: "unsupported_shape"}
+		return
+	}
+	if len(items) == 0 {
+		t.report = Report{Status: "miss", Reason: "unsupported_shape"}
+		return
+	}
+
+	// Detect trailing function_call_output items strictly matched to immediately
+	// preceding function_call items.
+	end := len(items)
+	var outIDs []string
+	for end > 0 && object(items[end-1])["type"] == "function_call_output" {
+		cid := str(object(items[end-1])["call_id"])
+		if cid == "" {
+			t.report = Report{Status: "miss", Reason: "unsupported_shape"}
+			return
+		}
+		outIDs = append(outIDs, cid)
+		end--
+	}
+	reason := ""
+	if len(outIDs) == 0 {
+		reason = "new_input"
+	} else {
+		callEnd := end
+		var wantIDs []string
+		for callEnd > 0 && object(items[callEnd-1])["type"] == "function_call" {
+			cid := str(object(items[callEnd-1])["call_id"])
+			if cid == "" {
+				t.report = Report{Status: "miss", Reason: "unsupported_shape"}
+				return
+			}
+			wantIDs = append(wantIDs, cid)
+			callEnd--
+		}
+		slices.Sort(outIDs)
+		slices.Sort(wantIDs)
+		if len(wantIDs) == 0 || !slices.Equal(wantIDs, outIDs) {
+			reason = "incomplete_results"
+		}
+	}
+
+	for i, it := range items {
+		item := object(it)
+		if item == nil {
+			t.report = Report{Status: "miss", Reason: "unsupported_shape"}
+			return
+		}
+		t.history = digest(t.scope.key, "item", t.history, item)
+		if i+1 == end {
+			t.key.Prefix = t.history
+		}
+	}
+	t.eligible = c.stats.Available
+	if reason == "new_input" {
+		t.report.Reason = reason
+		return
+	}
+	if !t.eligible {
+		reason = "unavailable"
+	}
+	t.report = Report{Status: "miss", Reason: reason}
+	if reason == "" {
+		t.key.Calls = t.calls(outIDs)
+	}
+}
+
 func (t *Turn) publish(msg obj, d Decision) string {
 	if !t.eligible || t.inspect {
 		return ""
+	}
+	if t.responses {
+		items := array(msg["output"])
+		var ids []string
+		h := t.history
+		for _, it := range items {
+			item := object(it)
+			if item == nil {
+				return "invalid_tool_calls"
+			}
+			h = digest(t.scope.key, "item", h, item)
+			if item["type"] == "function_call" {
+				cid := str(item["call_id"])
+				if cid == "" {
+					return "invalid_tool_calls"
+				}
+				ids = append(ids, cid)
+			}
+		}
+		if len(ids) == 0 {
+			return "invalid_tool_calls"
+		}
+		k := Key{Calls: t.calls(ids), Prefix: h}
+		return t.scope.Cache.Publish(t.gen, k, d)
 	}
 	ids := callIDs(msg, t.native)
 	if len(ids) == 0 {

@@ -14,13 +14,62 @@ const chatModel = process.env.JEV_CHAT_MODEL || "chat-m";
 
 const client = new OpenAI({ baseURL, apiKey, maxRetries: 0 });
 
-// 1. Native Responses passthrough regression
+// 1. Native Responses passthrough regression (JSON + SSE + multi-turn tool call replay)
 const nativeResp = await client.responses.create({
   model: respModel,
   input: "native hello",
 });
 assert.equal(nativeResp.model, respModel);
 assert.match(JSON.stringify(nativeResp.output), /native-ok/);
+
+const nativeStream = await client.responses.create({
+  model: respModel,
+  input: "native stream",
+  stream: true,
+});
+let nativeStreamText = "";
+let nativeStreamDone = false;
+for await (const ev of nativeStream) {
+  if (ev.type === "response.output_text.delta") nativeStreamText += ev.delta;
+  if (ev.type === "response.completed") nativeStreamDone = true;
+}
+assert.equal(nativeStreamText, "native-sse-ok");
+assert.equal(nativeStreamDone, true);
+
+const nativeToolTurn1 = await client.responses.create({
+  model: respModel,
+  input: "native tool call",
+  tools: [
+    {
+      type: "function",
+      name: "nat_tool",
+      strict: false,
+      parameters: { type: "object", properties: { k: { type: "string" } } },
+    },
+  ],
+});
+assert.equal(nativeToolTurn1.model, respModel);
+const natFc = nativeToolTurn1.output.find((item) => item.type === "function_call");
+assert.ok(natFc && natFc.call_id === "call_nat_1");
+
+const nativeToolTurn2 = await client.responses.create({
+  model: respModel,
+  input: [
+    { role: "user", content: "native tool call" },
+    ...nativeToolTurn1.output,
+    { type: "function_call_output", call_id: natFc.call_id, output: "nat-result" },
+  ],
+  tools: [
+    {
+      type: "function",
+      name: "nat_tool",
+      strict: false,
+      parameters: { type: "object", properties: { k: { type: "string" } } },
+    },
+  ],
+});
+assert.equal(nativeToolTurn2.model, respModel);
+assert.match(JSON.stringify(nativeToolTurn2.output), /native-replayed-ok/);
 
 // 2. Responses -> Chat JSON with tool call + multi-turn replay containing historical message.id
 const first = await client.responses.create({

@@ -393,3 +393,39 @@ func TestResponsesFlatSSEErrorEndToEndNoFallback(t *testing.T) {
 		t.Fatalf("expected backup called 0 times (no fallback on flat invalid_request_error), got %d", backupCalls.Load())
 	}
 }
+
+func TestResponsesUsageCalibrationExtraction(t *testing.T) {
+	t.Run("valid input_tokens and cached_tokens", func(t *testing.T) {
+		var u responsesUsage
+		u.observe(json.RawMessage(`{"response":{"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":40}}}}`))
+		if u.invalid || u.verifiedInput() != 120 || u.cached == nil || *u.cached != 40 {
+			t.Fatalf("unexpected usage: invalid=%v input=%v cached=%v", u.invalid, u.verifiedInput(), u.cached)
+		}
+	})
+
+	t.Run("explicit zero preserved and distinct from absent", func(t *testing.T) {
+		var zero responsesUsage
+		zero.observe(json.RawMessage(`{"usage":{"input_tokens":0,"input_tokens_details":{"cached_tokens":0}}}`))
+		if zero.invalid || zero.input == nil || *zero.input != 0 || zero.cached == nil || *zero.cached != 0 {
+			t.Fatalf("explicit zero lost: %+v", zero)
+		}
+		var absent responsesUsage
+		absent.observe(json.RawMessage(`{"output":[]}`))
+		if absent.invalid || absent.input != nil || absent.cached != nil {
+			t.Fatalf("absent usage should stay nil: %+v", absent)
+		}
+	})
+
+	t.Run("negative or cached exceeding input invalidates calibration", func(t *testing.T) {
+		var bad responsesUsage
+		bad.observe(json.RawMessage(`{"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":20}}}`))
+		if !bad.invalid || bad.verifiedInput() != 0 {
+			t.Fatalf("expected invalidated usage when cached > input, got %+v", bad)
+		}
+		var neg responsesUsage
+		neg.observe(json.RawMessage(`{"usage":{"input_tokens":-1}}`))
+		if !neg.invalid || neg.verifiedInput() != 0 {
+			t.Fatalf("expected invalidated usage when negative, got %+v", neg)
+		}
+	})
+}

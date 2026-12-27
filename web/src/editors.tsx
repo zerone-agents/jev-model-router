@@ -386,9 +386,24 @@ function Editor(props: Props & { initial: Snapshot }) {
   );
 }
 
+function formatProviderProtocol(protocol: string | undefined, lang: PageProps["lang"]): string {
+  switch (protocol) {
+    case "openai_responses":
+      return text(lang, "OpenAI Responses (openai_responses)", "OpenAI Responses (openai_responses)");
+    case "anthropic":
+      return text(lang, "Anthropic Messages (anthropic)", "Anthropic Messages (anthropic)");
+    case "openai":
+    case undefined:
+    case "":
+      return text(lang, "OpenAI Chat (openai)", "OpenAI Chat (openai)");
+    default:
+      return protocol;
+  }
+}
+
 function ProviderDetails(props: PageProps & { providerId: string }) {
   const state = useRead<{
-    resource: { base_url: string };
+    resource: { base_url: string; protocol?: string };
     endpoint?: string;
     api_key_masked?: string | null;
   }>(props, "providers.get", { id: props.providerId });
@@ -397,6 +412,10 @@ function ProviderDetails(props: PageProps & { providerId: string }) {
   if (!state.data) return null;
   return (
     <div className="provider-details">
+      <div>
+        {text(props.lang, "Protocol", "协议")}:{" "}
+        {formatProviderProtocol(state.data.resource.protocol, props.lang)}
+      </div>
       <div>Endpoint: {state.data.endpoint ?? state.data.resource.base_url}</div>
       <div>
         API Key:{" "}

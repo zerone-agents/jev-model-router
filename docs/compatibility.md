@@ -240,6 +240,27 @@ SDK 0.52.0 passes auto/explicit × JSON/SSE signed thinking, redacted history, i
 
 Real native Messages acceptance used a temporary local Router and official Anthropic SDK 0.52.0 against glm-5.3/glm-5.3-flash: two 14-call runs completed JSON/SSE text and tools/continuation, plus Flash image analysis. The replay run reused complete original assistant blocks and verified returned tool-result text. Flash identified the synthetic red square, blue circle and green triangle in both modes. GLM-5.3 text emitted signed thinking; these low-effort tool turns and Flash responses did not emit thinking. Cache counters were zero; cache hits and real Claude signature authenticity are not established. No production configuration was changed.
 
+## OpenAI Responses API (P1)
+
+`POST /v1/responses` and generation provider `protocol: "openai_responses"` are supported in stateless mode (`"store": false` is always forced on outbound `openai_responses` requests, even when omitted by clients).
+
+| Entry \ Upstream | `openai` (Chat) | `openai_responses` | `anthropic` |
+| --- | --- | --- | --- |
+| `/v1/chat/completions` | Native | Strict conversion (JSON + SSE) | Conversion |
+| `/v1/responses` | Strict conversion (JSON + SSE) | Native passthrough (JSON + SSE) | Isolated until P2 |
+| `/v1/messages` | Conversion | Isolated until P2 | Native |
+
+- **Stateless rejections (0 upstream calls)**:
+  - Duplicate JSON keys return HTTP `400` (`invalid_request`).
+  - `store: true`, non-empty `previous_response_id`, `conversation`, `input` containing `item_reference`, and `background: true` return HTTP `422` (`unsupported_request`).
+  - Stateful routes (`GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`) return HTTP `501` (`unsupported_request`).
+- **Strict bidirectional conversion**:
+  - `Responses -> Chat`: requires explicit `strict: true|false` on `function` tools, rejects non-`function` tools and `reasoning.summary`, allows self-contained historical `message.id` on replay (while rejecting `item_reference`), converts tool result blocks (`input_text` <-> `text`), rejects ambiguous concurrent `developer` + `system`/`instructions`, and reconciles streamed tool argument deltas against `done`/`completed` (failing on missing/duplicate opened tools or conflicts).
+  - `Chat -> Responses`: forces `"store": false`, explicitly writes `"strict": false` when omitted, rejects `n > 1`, non-empty `stop`, `logprobs`/`top_logprobs`, `chat_template_kwargs`, `extra_content`, and unconsumed `message.name`; repairs missing parallel tool indexes via `toolCallIndexes`; sorts final `output` by `output_index`; closes empty-argument tools once; delays terminal events until `[DONE]` + clean EOF with optional trailing `usage` (preserving explicit `0`).
+  - Output validation rejects unconvertible output items, `encrypted_content`, non-empty `reasoning.content` (including unknown block types), `reasoning.summary`, `reasoning_content`, and `extra_content` thought signatures.
+- **Calibration & reuse**: Responses JSON and SSE terminal usage frames extract verified `input_tokens` and `input_tokens_details.cached_tokens` (preserving explicit `0` vs absent). Native Responses tool continuation reuse operates under an isolated protocol domain (`"responses"`), matching exact trailing `function_call` + `function_call_output` pairs and linking `query_id` only on strict hits.
+- **P2 scope**: `Responses <-> Anthropic Messages` bidirectional conversion remains explicitly isolated until P2.
+
 ## Automatic effort (#58)
 
 Model `capabilities.reasoning` supplies effort levels for Auto parameter adaptation.
