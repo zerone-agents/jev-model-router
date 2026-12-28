@@ -471,7 +471,7 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 		}
 		if len(event.Usage) > 0 && !isRawNull(event.Usage) {
 			s.hasUsage = true
-			if err := s.usage.apply(event.Usage); err != nil {
+			if err := s.usage.applyDelta(event.Usage); err != nil {
 				return err
 			}
 		}

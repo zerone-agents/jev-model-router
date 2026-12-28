@@ -729,16 +729,36 @@ type anthropicToResponsesUsage struct {
 	hasCacheWrite    bool
 	outputTokens     int64
 	hasOutput        bool
+	startPlaceholder bool
 	invalid          bool
 }
 
 func (u *anthropicToResponsesUsage) apply(raw json.RawMessage) error {
+	return u.applyWithMode(raw, true)
+}
+
+func (u *anthropicToResponsesUsage) applyDelta(raw json.RawMessage) error {
+	return u.applyWithMode(raw, false)
+}
+
+func (u *anthropicToResponsesUsage) applyWithMode(raw json.RawMessage, isStart bool) error {
 	if len(raw) == 0 || isRawNull(raw) {
 		return nil
 	}
 	if err := jsoncheck.RejectDuplicateKeys(raw); err != nil {
 		u.invalid = true
 		return nativeError(502)
+	}
+	var rawFields map[string]json.RawMessage
+	if json.Unmarshal(raw, &rawFields) != nil || rawFields == nil {
+		u.invalid = true
+		return nativeError(502)
+	}
+	for _, k := range []string{"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+		if v, ok := rawFields[k]; ok && isRawNull(v) {
+			u.invalid = true
+			return nativeError(502)
+		}
 	}
 	var parsed struct {
 		InputTokens              *int64 `json:"input_tokens"`
@@ -756,8 +776,25 @@ func (u *anthropicToResponsesUsage) apply(raw json.RawMessage) error {
 			return nativeError(502)
 		}
 	}
+	if isStart {
+		u.startPlaceholder = IsZeroAnthropicStartUsage(rawFields)
+	} else if u.startPlaceholder && (parsed.InputTokens != nil || parsed.CacheReadInputTokens != nil || parsed.CacheCreationInputTokens != nil) {
+		// Mirror anthropic_upstream_reader: an all-zero message_start placeholder
+		// may be replaced once by fields actually provided in message_delta.
+		if parsed.InputTokens != nil {
+			u.hasInput = false
+		}
+		if parsed.CacheReadInputTokens != nil {
+			u.hasCacheRead = false
+		}
+		if parsed.CacheCreationInputTokens != nil {
+			u.hasCacheWrite = false
+		}
+		u.startPlaceholder = false
+	}
+	// Non-placeholder input and cache partitions must remain consistent across frames.
 	if parsed.InputTokens != nil {
-		if u.hasInput && *parsed.InputTokens < u.inputTokens {
+		if u.hasInput && *parsed.InputTokens != u.inputTokens {
 			u.invalid = true
 			return nativeError(502)
 		}
@@ -765,7 +802,7 @@ func (u *anthropicToResponsesUsage) apply(raw json.RawMessage) error {
 		u.hasInput = true
 	}
 	if parsed.CacheReadInputTokens != nil {
-		if u.hasCacheRead && *parsed.CacheReadInputTokens < u.cacheReadTokens {
+		if u.hasCacheRead && *parsed.CacheReadInputTokens != u.cacheReadTokens {
 			u.invalid = true
 			return nativeError(502)
 		}
@@ -773,13 +810,14 @@ func (u *anthropicToResponsesUsage) apply(raw json.RawMessage) error {
 		u.hasCacheRead = true
 	}
 	if parsed.CacheCreationInputTokens != nil {
-		if u.hasCacheWrite && *parsed.CacheCreationInputTokens < u.cacheWriteTokens {
+		if u.hasCacheWrite && *parsed.CacheCreationInputTokens != u.cacheWriteTokens {
 			u.invalid = true
 			return nativeError(502)
 		}
 		u.cacheWriteTokens = *parsed.CacheCreationInputTokens
 		u.hasCacheWrite = true
 	}
+	// output_tokens is cumulative and may increase, but must never regress.
 	if parsed.OutputTokens != nil {
 		if u.hasOutput && *parsed.OutputTokens < u.outputTokens {
 			u.invalid = true

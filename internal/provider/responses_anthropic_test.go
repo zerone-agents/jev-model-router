@@ -492,4 +492,57 @@ func TestResponsesToAnthropicStreamBoundaries(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("conflicting input or cache partition rewrite and null partitions fail", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			delta string
+		}{
+			{"input rewrite", `{"input_tokens":20}`},
+			{"cache_read rewrite", `{"cache_read_input_tokens":41}`},
+			{"cache_creation rewrite", `{"cache_creation_input_tokens":6}`},
+			{"explicit null input", `{"input_tokens":null}`},
+			{"explicit null cache_read", `{"cache_read_input_tokens":null}`},
+			{"explicit null cache_creation", `{"cache_creation_input_tokens":null}`},
+			{"explicit null output", `{"output_tokens":null}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sse := strings.Join([]string{
+					"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"mc\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":5,\"output_tokens\":1}}}\n\n",
+					"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\n",
+					"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+					"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":" + tc.delta + "}\n\n",
+					"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+				}, "")
+				events, err := runSSE(t, sse)
+				if err == nil {
+					t.Fatalf("expected error for %s, got events=%v", tc.name, events)
+				}
+				for _, e := range events {
+					if e.Terminal {
+						t.Fatalf("must not emit terminal event on %s", tc.name)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("all-zero start placeholder replaced by delta and output growth allowed", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"mp\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":0}}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":5,\"output_tokens\":7}}\n\n",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		term := string(events[len(events)-1].Data)
+		if !strings.Contains(term, `"input_tokens":55`) || !strings.Contains(term, `"cached_tokens":40`) || !strings.Contains(term, `"output_tokens":7`) {
+			t.Fatalf("unexpected usage after placeholder replacement: %s", term)
+		}
+	})
 }
