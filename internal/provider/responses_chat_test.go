@@ -164,10 +164,42 @@ func TestOutputValidationAndReasoningNoSwap(t *testing.T) {
 		}
 	})
 
-	t.Run("Chat output with reasoning_content fails instead of swapping to summary", func(t *testing.T) {
+	t.Run("Chat output with reasoning_content maps to Responses reasoning summary_text", func(t *testing.T) {
 		body := `{"id":"chatcmpl_1","created":1,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"hi","reasoning_content":"internal thought"}}]}`
-		if _, err := convertChatCompletionToResponses(json.RawMessage(body), "m"); err == nil {
-			t.Fatal("expected error when Chat returns reasoning_content")
+		raw, err := convertChatCompletionToResponses(json.RawMessage(body), "m")
+		if err != nil {
+			t.Fatalf("unexpected error mapping reasoning_content: %v", err)
+		}
+		var out struct {
+			Status string `json:"status"`
+			Output []struct {
+				ID      string `json:"id"`
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Summary []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"summary"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("invalid json: %v", err)
+		}
+		if out.Status != "completed" || len(out.Output) != 2 {
+			t.Fatalf("unexpected output: %s", string(raw))
+		}
+		if out.Output[0].Type != "reasoning" || !strings.HasPrefix(out.Output[0].ID, "rs_") || out.Output[0].Status != "completed" {
+			t.Fatalf("unexpected reasoning item: %+v", out.Output[0])
+		}
+		if len(out.Output[0].Summary) != 1 || out.Output[0].Summary[0].Type != "summary_text" || out.Output[0].Summary[0].Text != "internal thought" {
+			t.Fatalf("unexpected reasoning summary: %+v", out.Output[0].Summary)
+		}
+		if out.Output[1].Type != "message" || len(out.Output[1].Content) != 1 || out.Output[1].Content[0].Text != "hi" {
+			t.Fatalf("unexpected message item: %+v", out.Output[1])
 		}
 	})
 
@@ -722,6 +754,203 @@ func TestPR176ReviewFixes(t *testing.T) {
 		}
 		if !sawErr {
 			t.Fatal("expected SSE error for unknown reasoning content block type")
+		}
+	})
+}
+
+func TestChatToResponsesReasoningOptionA(t *testing.T) {
+	t.Run("JSON reasoning_content with tool_call and reasoning-only length", func(t *testing.T) {
+		withTool := `{"id":"c_rt","created":10,"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"checking","reasoning_content":"need tool","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}`
+		raw, err := convertChatCompletionToResponses(json.RawMessage(withTool), "ext-m")
+		if err != nil {
+			t.Fatalf("convert failed: %v", err)
+		}
+		var resp struct {
+			Output []map[string]any `json:"output"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if len(resp.Output) != 3 {
+			t.Fatalf("expected 3 output items (reasoning, message, function_call), got %d: %s", len(resp.Output), string(raw))
+		}
+		if resp.Output[0]["type"] != "reasoning" || resp.Output[1]["type"] != "message" || resp.Output[2]["type"] != "function_call" {
+			t.Fatalf("unexpected order: %s", string(raw))
+		}
+
+		onlyReasoning := `{"id":"c_ro","created":11,"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"truncated thought"}}]}`
+		rawRO, err := convertChatCompletionToResponses(json.RawMessage(onlyReasoning), "ext-m")
+		if err != nil {
+			t.Fatalf("convert reasoning-only failed: %v", err)
+		}
+		var respRO struct {
+			Status string           `json:"status"`
+			Output []map[string]any `json:"output"`
+		}
+		if err := json.Unmarshal(rawRO, &respRO); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if respRO.Status != "incomplete" || len(respRO.Output) != 1 || respRO.Output[0]["type"] != "reasoning" {
+			t.Fatalf("unexpected reasoning-only output: %s", string(rawRO))
+		}
+	})
+
+	t.Run("SSE reasoning_content delta strict event sequence and aligned output_index", func(t *testing.T) {
+		chunks := []string{
+			`{"id":"cs_1","created":1,"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"step 1 "}}]}`,
+			`{"id":"cs_1","created":1,"choices":[{"index":0,"delta":{"reasoning_content":"step 2"}}]}`,
+			`{"id":"cs_1","created":1,"choices":[{"index":0,"delta":{"content":"answer"}}]}`,
+			`{"id":"cs_1","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`[DONE]`,
+		}
+		s := &chatToResponsesStream{
+			target: routing.Target{Model: routing.Model{ID: "ext-m"}},
+			tools:  map[int]*chatToolState{},
+		}
+		for _, ch := range chunks {
+			if err := s.processChunk([]byte(ch)); err != nil {
+				t.Fatalf("processChunk(%s) failed: %v", ch, err)
+			}
+		}
+		if err := s.finalize(); err != nil {
+			t.Fatalf("finalize failed: %v", err)
+		}
+
+		wantOrder := []string{
+			"response.created",
+			"response.in_progress",
+			"response.output_item.added",
+			"response.reasoning_summary_part.added",
+			"response.reasoning_summary_text.delta",
+			"response.reasoning_summary_text.delta",
+			"response.reasoning_summary_text.done",
+			"response.reasoning_summary_part.done",
+			"response.output_item.done",
+			"response.output_item.added",
+			"response.content_part.added",
+			"response.output_text.delta",
+			"response.output_text.done",
+			"response.content_part.done",
+			"response.output_item.done",
+			"response.completed",
+		}
+		if len(s.queue) != len(wantOrder) {
+			got := make([]string, len(s.queue))
+			for i, ev := range s.queue {
+				got[i] = ev.Type
+			}
+			t.Fatalf("event count mismatch:\ngot:  %v\nwant: %v", got, wantOrder)
+		}
+		for i, want := range wantOrder {
+			if s.queue[i].Type != want {
+				t.Fatalf("event[%d] type = %s, want %s", i, s.queue[i].Type, want)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(s.queue[i].Data, &payload); err != nil {
+				t.Fatalf("event[%d] invalid json: %v", i, err)
+			}
+			if int(payload["sequence_number"].(float64)) != i {
+				t.Fatalf("event[%d] sequence_number = %v, want %d", i, payload["sequence_number"], i)
+			}
+		}
+		// Verify reasoning output_index == 0 and message output_index == 1.
+		var rAdded, rDone, mAdded, mDone map[string]any
+		_ = json.Unmarshal(s.queue[2].Data, &rAdded)
+		_ = json.Unmarshal(s.queue[8].Data, &rDone)
+		_ = json.Unmarshal(s.queue[9].Data, &mAdded)
+		_ = json.Unmarshal(s.queue[14].Data, &mDone)
+		if int(rAdded["output_index"].(float64)) != 0 || int(rDone["output_index"].(float64)) != 0 {
+			t.Fatalf("reasoning output_index mismatch: added=%v done=%v", rAdded["output_index"], rDone["output_index"])
+		}
+		if int(mAdded["output_index"].(float64)) != 1 || int(mDone["output_index"].(float64)) != 1 {
+			t.Fatalf("message output_index mismatch: added=%v done=%v", mAdded["output_index"], mDone["output_index"])
+		}
+		// Verify terminal response.completed output matches streamed items.
+		var completed struct {
+			Response struct {
+				Status string `json:"status"`
+				Output []struct {
+					ID      string `json:"id"`
+					Type    string `json:"type"`
+					Status  string `json:"status"`
+					Summary []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"summary"`
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"output"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(s.queue[len(s.queue)-1].Data, &completed); err != nil {
+			t.Fatalf("unmarshal completed failed: %v", err)
+		}
+		if len(completed.Response.Output) != 2 {
+			t.Fatalf("expected 2 items in completed output, got %d", len(completed.Response.Output))
+		}
+		if completed.Response.Output[0].Type != "reasoning" || completed.Response.Output[0].Summary[0].Text != "step 1 step 2" {
+			t.Fatalf("unexpected reasoning terminal output: %+v", completed.Response.Output[0])
+		}
+		if completed.Response.Output[1].Type != "message" || completed.Response.Output[1].Content[0].Text != "answer" {
+			t.Fatalf("unexpected message terminal output: %+v", completed.Response.Output[1])
+		}
+	})
+
+	t.Run("input replay accepts summary_text reasoning item and still rejects encrypted_content and content", func(t *testing.T) {
+		replay := `[
+			{"role":"user","content":"call tool"},
+			{"id":"rs_1","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"plan"}]},
+			{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}","status":"completed"},
+			{"type":"function_call_output","call_id":"call_1","output":"ok"}
+		]`
+		msgs, _, _, err := convertResponsesInputToChat(json.RawMessage(replay))
+		if err != nil {
+			t.Fatalf("expected valid replay, got error: %v", err)
+		}
+		if len(msgs) != 3 {
+			t.Fatalf("expected 3 chat messages, got %d: %#v", len(msgs), msgs)
+		}
+		asst := msgs[1].(map[string]any)
+		if asst["role"] != "assistant" || asst["reasoning_content"] != "plan" {
+			t.Fatalf("expected reasoning_content attached to assistant tool call message, got %#v", asst)
+		}
+
+		// Replay reasoning + assistant message attaches reasoning_content to assistant message.
+		replayMsg := `[
+			{"role":"user","content":"hi"},
+			{"id":"rs_2","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"thinking"}]},
+			{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello"}]},
+			{"role":"user","content":"next"}
+		]`
+		msgs2, _, _, err := convertResponsesInputToChat(json.RawMessage(replayMsg))
+		if err != nil {
+			t.Fatalf("expected valid message replay, got error: %v", err)
+		}
+		asst2 := msgs2[1].(map[string]any)
+		if asst2["reasoning_content"] != "thinking" {
+			t.Fatalf("expected reasoning_content=thinking, got %#v", asst2)
+		}
+
+		// Empty summary accepted cleanly.
+		emptySummary := `[{"id":"rs_3","type":"reasoning","summary":[]},{"role":"user","content":"hi"}]`
+		if _, _, _, err := convertResponsesInputToChat(json.RawMessage(emptySummary)); err != nil {
+			t.Fatalf("expected empty summary reasoning accepted, got %v", err)
+		}
+
+		// Still reject encrypted_content, raw content, and unknown summary part types.
+		for _, tc := range []struct {
+			name  string
+			input string
+		}{
+			{"encrypted_content", `[{"type":"reasoning","encrypted_content":"abc"},{"role":"user","content":"hi"}]`},
+			{"raw content", `[{"type":"reasoning","content":[{"type":"reasoning_text","text":"raw"}]},{"role":"user","content":"hi"}]`},
+			{"unknown summary type", `[{"type":"reasoning","summary":[{"type":"other","text":"x"}]},{"role":"user","content":"hi"}]`},
+		} {
+			if _, _, _, err := convertResponsesInputToChat(json.RawMessage(tc.input)); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
 		}
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -137,40 +138,51 @@ type chatToolState struct {
 	closed      bool
 }
 
+type chatReasoningState struct {
+	outputIndex int
+	itemID      string
+	buf         strings.Builder
+	item        map[string]any
+	closed      bool
+}
+
 // chatToResponsesStream converts an OpenAI Chat Completions SSE stream into a
 // strict Responses API SSE stream, fixing two known Bifrost mux.go defects:
 //  1. Empty-argument tools ("") MUST emit arguments.done and output_item.done exactly once.
 //  2. finish_reason is buffered until [DONE] + clean EOF so optional trailing usage
 //     (including explicit 0) is captured and mid-stream disconnects never emit success.
 type chatToResponsesStream struct {
-	record       func(int, string, []byte, string)
-	ctx          *schemas.BifrostContext
-	transport    io.Reader
-	scanner      *bufio.Scanner
-	zip          *gzip.Reader
-	target       routing.Target
-	release      func()
-	once         sync.Once
-	queue        []ResponsesEvent
-	seq          int
-	respID       string
-	created      int64
-	started      bool
-	msgOpened    bool
-	msgClosed    bool
-	msgIdx       int
-	textIdx      int
-	textPartOpen bool
-	textBuf      strings.Builder
-	refusalBuf   strings.Builder
-	tools        map[int]*chatToolState
-	toolOrder    []int
-	toolIndexes  toolCallIndexes
-	nextOutIdx   int
-	finishReason string
-	sawDone      bool
-	finalized    bool
-	usage        *struct {
+	record          func(int, string, []byte, string)
+	ctx             *schemas.BifrostContext
+	transport       io.Reader
+	scanner         *bufio.Scanner
+	zip             *gzip.Reader
+	target          routing.Target
+	release         func()
+	once            sync.Once
+	queue           []ResponsesEvent
+	seq             int
+	respID          string
+	created         int64
+	started         bool
+	reasonings      []*chatReasoningState
+	activeReasoning *chatReasoningState
+	reasoningSeq    int
+	msgOpened       bool
+	msgClosed       bool
+	msgIdx          int
+	textIdx         int
+	textPartOpen    bool
+	textBuf         strings.Builder
+	refusalBuf      strings.Builder
+	tools           map[int]*chatToolState
+	toolOrder       []int
+	toolIndexes     toolCallIndexes
+	nextOutIdx      int
+	finishReason    string
+	sawDone         bool
+	finalized       bool
+	usage           *struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
 		TotalTokens      int64 `json:"total_tokens"`
@@ -225,6 +237,80 @@ func (s *chatToResponsesStream) ensureStarted(id string, created int64) {
 	})
 }
 
+func (s *chatToResponsesStream) ensureReasoningOpen() *chatReasoningState {
+	if s.activeReasoning != nil {
+		return s.activeReasoning
+	}
+	s.reasoningSeq++
+	itemID := "rs_" + s.respID
+	if s.reasoningSeq > 1 {
+		itemID = itemID + "_" + strconv.Itoa(s.reasoningSeq)
+	}
+	rs := &chatReasoningState{
+		outputIndex: s.nextOutIdx,
+		itemID:      itemID,
+	}
+	s.nextOutIdx++
+	s.reasonings = append(s.reasonings, rs)
+	s.activeReasoning = rs
+	s.emit("response.output_item.added", map[string]any{
+		"output_index": rs.outputIndex,
+		"item": map[string]any{
+			"id":      rs.itemID,
+			"type":    "reasoning",
+			"status":  "in_progress",
+			"summary": []any{},
+		},
+	})
+	s.emit("response.reasoning_summary_part.added", map[string]any{
+		"item_id":       rs.itemID,
+		"output_index":  rs.outputIndex,
+		"summary_index": 0,
+		"part": map[string]any{
+			"type": "summary_text",
+			"text": "",
+		},
+	})
+	return rs
+}
+
+func (s *chatToResponsesStream) closeActiveReasoning() {
+	rs := s.activeReasoning
+	if rs == nil || rs.closed {
+		return
+	}
+	rs.closed = true
+	s.activeReasoning = nil
+	fullText := rs.buf.String()
+	s.emit("response.reasoning_summary_text.done", map[string]any{
+		"item_id":       rs.itemID,
+		"output_index":  rs.outputIndex,
+		"summary_index": 0,
+		"text":          fullText,
+	})
+	part := map[string]any{
+		"type": "summary_text",
+		"text": fullText,
+	}
+	s.emit("response.reasoning_summary_part.done", map[string]any{
+		"item_id":       rs.itemID,
+		"output_index":  rs.outputIndex,
+		"summary_index": 0,
+		"part":          part,
+	})
+	item := map[string]any{
+		"id":      rs.itemID,
+		"type":    "reasoning",
+		"status":  "completed",
+		"summary": []any{part},
+	}
+	rs.item = item
+	s.emit("response.output_item.done", map[string]any{
+		"output_index": rs.outputIndex,
+		"item":         item,
+	})
+}
+
 func (s *chatToResponsesStream) ensureMessageOpen() {
 	if s.msgOpened {
 		return
@@ -275,11 +361,18 @@ func (s *chatToResponsesStream) finalize() error {
 		s.ensureStarted("", 0)
 	}
 
+	s.closeActiveReasoning()
+
 	type indexedOutput struct {
 		index int
 		item  any
 	}
-	indexed := make([]indexedOutput, 0, 1+len(s.toolOrder))
+	indexed := make([]indexedOutput, 0, len(s.reasonings)+1+len(s.toolOrder))
+	for _, rs := range s.reasonings {
+		if rs.item != nil {
+			indexed = append(indexed, indexedOutput{index: rs.outputIndex, item: rs.item})
+		}
+	}
 	if s.msgOpened && !s.msgClosed {
 		s.msgClosed = true
 		var parts []any
@@ -447,9 +540,17 @@ func (s *chatToResponsesStream) processChunk(raw []byte) error {
 	s.ensureStarted(chunk.ID, chunk.Created)
 	ch := chunk.Choices[0]
 	if ch.Delta.ReasoningContent != nil && *ch.Delta.ReasoningContent != "" {
-		return routing.Fail("upstream_error", "upstream reasoning_content cannot be mapped to Responses summary")
+		rs := s.ensureReasoningOpen()
+		rs.buf.WriteString(*ch.Delta.ReasoningContent)
+		s.emit("response.reasoning_summary_text.delta", map[string]any{
+			"item_id":       rs.itemID,
+			"output_index":  rs.outputIndex,
+			"summary_index": 0,
+			"delta":         *ch.Delta.ReasoningContent,
+		})
 	}
 	if ch.Delta.Content != nil && *ch.Delta.Content != "" {
+		s.closeActiveReasoning()
 		s.ensureTextPartOpen()
 		s.textBuf.WriteString(*ch.Delta.Content)
 		s.emit("response.output_text.delta", map[string]any{
@@ -460,6 +561,7 @@ func (s *chatToResponsesStream) processChunk(raw []byte) error {
 		})
 	}
 	if ch.Delta.Refusal != nil && *ch.Delta.Refusal != "" {
+		s.closeActiveReasoning()
 		s.ensureMessageOpen()
 		s.refusalBuf.WriteString(*ch.Delta.Refusal)
 		s.emit("response.refusal.delta", map[string]any{
@@ -470,6 +572,7 @@ func (s *chatToResponsesStream) processChunk(raw []byte) error {
 		})
 	}
 	if len(ch.Delta.ToolCalls) > 0 {
+		s.closeActiveReasoning()
 		// Reuse existing toolCallIndexes repair logic so distinct call IDs
 		// missing index get distinct indexes, and ambiguous calls fail explicitly.
 		sdkCalls := make([]schemas.ChatAssistantMessageToolCall, len(ch.Delta.ToolCalls))

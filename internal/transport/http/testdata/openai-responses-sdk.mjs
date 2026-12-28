@@ -259,4 +259,61 @@ for await (const ev of anthStream2) {
 assert.equal(anthSseText2, "anth-sse-replayed-ok");
 assert.equal(anthSseDone2, true);
 
+// 7. Responses -> Chat reasoning_content Option A (JSON + replay + SSE)
+const rsTurn1 = await client.responses.create({
+  model: chatModel,
+  input: "reasoning json",
+  tools: [
+    {
+      type: "function",
+      name: "tool_1",
+      strict: false,
+      parameters: { type: "object", properties: { q: { type: "string" } } },
+    },
+  ],
+});
+assert.equal(rsTurn1.model, chatModel);
+const rsItem = rsTurn1.output.find((item) => item.type === "reasoning");
+assert.ok(rsItem && rsItem.id.startsWith("rs_"));
+assert.equal(rsItem.summary?.[0]?.text, "plan-json");
+const rsFc = rsTurn1.output.find((item) => item.type === "function_call");
+assert.ok(rsFc && rsFc.call_id === "call_rs_1");
+
+const rsTurn2 = await client.responses.create({
+  model: chatModel,
+  input: [
+    { role: "user", content: "reasoning json" },
+    ...rsTurn1.output,
+    { type: "function_call_output", call_id: rsFc.call_id, output: "rs-ok" },
+  ],
+  tools: [
+    {
+      type: "function",
+      name: "tool_1",
+      strict: false,
+      parameters: { type: "object", properties: { q: { type: "string" } } },
+    },
+  ],
+});
+assert.equal(rsTurn2.model, chatModel);
+assert.match(JSON.stringify(rsTurn2.output), /rs-replayed-ok/);
+
+const rsStream = await client.responses.create({
+  model: chatModel,
+  input: "reasoning stream",
+  stream: true,
+});
+let rsDelta = "";
+let rsText = "";
+let rsCompleted = null;
+for await (const ev of rsStream) {
+  if (ev.type === "response.reasoning_summary_text.delta") rsDelta += ev.delta;
+  if (ev.type === "response.output_text.delta") rsText += ev.delta;
+  if (ev.type === "response.completed") rsCompleted = ev.response;
+}
+assert.equal(rsDelta, "think-1 think-2");
+assert.equal(rsText, "rs-sse-ok");
+assert.ok(rsCompleted && rsCompleted.output?.[0]?.type === "reasoning");
+assert.equal(rsCompleted.output[0].summary?.[0]?.text, "think-1 think-2");
+
 console.log("OPENAI_SDK_OK");

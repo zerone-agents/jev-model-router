@@ -461,3 +461,134 @@ func TestResponsesUsageCalibrationExtraction(t *testing.T) {
 		}
 	})
 }
+
+func TestResponsesChatReasoningHTTP(t *testing.T) {
+	var seenReplayReasoning atomic.Bool
+	chatUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body := string(b)
+		if strings.Contains(body, `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(
+				"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"think A \"}}]}\n\n" +
+					"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"think B\"}}]}\n\n" +
+					"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"}}]}\n\n" +
+					"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+					"data: [DONE]\n\n",
+			))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body, `"role":"tool"`) {
+			if strings.Contains(body, `"reasoning_content":"need lookup"`) {
+				seenReplayReasoning.Store(true)
+			}
+			_, _ = w.Write([]byte(`{"id":"chat_r2","created":2,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"final","reasoning_content":"wrap up"}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"chat_r1","created":1,"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"calling","reasoning_content":"need lookup","tool_calls":[{"id":"call_r1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`))
+	}))
+	defer chatUpstream.Close()
+
+	gen, err := provider.New(func(string) ([]byte, error) { return []byte("test-key"), nil })
+	if err != nil {
+		t.Fatalf("provider.New failed: %v", err)
+	}
+	if closer, ok := gen.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	snap := routing.Snapshot{
+		Version:  1,
+		Decision: routing.DecisionConfig{BaseURL: "http://decision", Model: "jev", SecretRef: "env:DECISION"},
+		Providers: []routing.Provider{
+			{ID: "p-chat", BaseURL: chatUpstream.URL + "/v1", SecretRef: "env:K", Protocol: routing.ProtocolOpenAI},
+		},
+		Models: []routing.Model{
+			{ID: "chat-rs", ProviderID: "p-chat", UpstreamName: "up-chat", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000, Tools: true}},
+		},
+	}
+	h := NewHandler(nil, responsesTestStore{snapshot: snap}, &routing.Planner{Check: provider.Check, PrepareCheck: provider.PrepareCheck}, &routing.Executor{Generator: gen}, func(string) (management.Principal, error) {
+		return management.Principal{ID: "inf", Role: "inference"}, nil
+	}, Limits{})
+
+	// Turn 1 JSON: reasoning_content -> reasoning summary_text + message + function_call.
+	t1Req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"chat-rs","input":"hi","tools":[{"type":"function","name":"lookup","strict":false,"parameters":{"type":"object","properties":{}}}]}`))
+	t1Req.Header.Set("Authorization", "Bearer test-inference")
+	t1Req.Header.Set("Content-Type", "application/json")
+	t1Rec := httptest.NewRecorder()
+	h.ServeHTTP(t1Rec, t1Req)
+	if t1Rec.Code != http.StatusOK {
+		t.Fatalf("turn 1 expected 200, got %d body=%s", t1Rec.Code, t1Rec.Body.String())
+	}
+	var t1Resp struct {
+		Output []json.RawMessage `json:"output"`
+	}
+	if err := json.Unmarshal(t1Rec.Body.Bytes(), &t1Resp); err != nil {
+		t.Fatalf("turn 1 invalid json: %v", err)
+	}
+	if len(t1Resp.Output) != 3 {
+		t.Fatalf("turn 1 expected 3 output items, got %d body=%s", len(t1Resp.Output), t1Rec.Body.String())
+	}
+
+	// Turn 2 JSON: replay exact output + function_call_output.
+	inputItems := []json.RawMessage{json.RawMessage(`{"role":"user","content":"hi"}`)}
+	inputItems = append(inputItems, t1Resp.Output...)
+	inputItems = append(inputItems, json.RawMessage(`{"type":"function_call_output","call_id":"call_r1","output":"ok"}`))
+	inputBytes, _ := json.Marshal(inputItems)
+	t2Body := `{"model":"chat-rs","input":` + string(inputBytes) + `,"tools":[{"type":"function","name":"lookup","strict":false,"parameters":{"type":"object","properties":{}}}]}`
+	t2Req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(t2Body))
+	t2Req.Header.Set("Authorization", "Bearer test-inference")
+	t2Req.Header.Set("Content-Type", "application/json")
+	t2Rec := httptest.NewRecorder()
+	h.ServeHTTP(t2Rec, t2Req)
+	if t2Rec.Code != http.StatusOK {
+		t.Fatalf("turn 2 expected 200, got %d body=%s", t2Rec.Code, t2Rec.Body.String())
+	}
+	if !seenReplayReasoning.Load() {
+		t.Fatal("expected turn 2 upstream request to include replayed reasoning_content")
+	}
+
+	// SSE: verify strict event sequence and terminal output.
+	sseReq := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"chat-rs","input":"stream","stream":true}`))
+	sseReq.Header.Set("Authorization", "Bearer test-inference")
+	sseReq.Header.Set("Content-Type", "application/json")
+	sseRec := httptest.NewRecorder()
+	h.ServeHTTP(sseRec, sseReq)
+	if sseRec.Code != http.StatusOK {
+		t.Fatalf("sse expected 200, got %d body=%s", sseRec.Code, sseRec.Body.String())
+	}
+	sseBody := sseRec.Body.String()
+	for _, want := range []string{
+		"event: response.reasoning_summary_part.added",
+		"event: response.reasoning_summary_text.delta",
+		"event: response.reasoning_summary_text.done",
+		"event: response.reasoning_summary_part.done",
+		"event: response.output_text.delta",
+		"event: response.completed",
+		`"text":"think A think B"`,
+		`"text":"done"`,
+	} {
+		if !strings.Contains(sseBody, want) {
+			t.Fatalf("sse missing %q in:\n%s", want, sseBody)
+		}
+	}
+
+	// Semantic event check: empty reasoning_summary_part.added is non-semantic.
+	if responsesSemanticEvent(provider.ResponsesEvent{
+		Type: "response.reasoning_summary_part.added",
+		Data: json.RawMessage(`{"part":{"type":"summary_text","text":""}}`),
+	}) {
+		t.Fatal("expected empty reasoning_summary_part.added to be non-semantic")
+	}
+
+	// Input replay with encrypted_content is still rejected with 422.
+	encReq := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"chat-rs","input":[{"type":"reasoning","encrypted_content":"secret"},{"role":"user","content":"hi"}]}`))
+	encReq.Header.Set("Authorization", "Bearer test-inference")
+	encReq.Header.Set("Content-Type", "application/json")
+	encRec := httptest.NewRecorder()
+	h.ServeHTTP(encRec, encReq)
+	if encRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for encrypted_content replay, got %d body=%s", encRec.Code, encRec.Body.String())
+	}
+}
