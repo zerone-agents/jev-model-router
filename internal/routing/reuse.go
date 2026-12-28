@@ -58,6 +58,10 @@ func (m *continuation) selectTarget(p *Planner, targets []Target, r Request, o P
 			m.report.Reason = "target_changed"
 			break
 		}
+		if m.turn.IsResponses() && t.Provider.EffectiveProtocol() == ProtocolAnthropic {
+			m.report.Reason = "cross_protocol"
+			break
+		}
 		levels := AutomaticEffortLevels(t.Model, t.Provider.EffectiveProtocol())
 		effort := m.entry.Effort
 		if (len(levels) > 0 || effort != "") && !slices.Contains(levels, effort) {

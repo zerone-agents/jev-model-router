@@ -195,6 +195,20 @@ type Turn struct {
 	remaining                                    int64
 }
 
+func (t *Turn) IsResponses() bool {
+	return t != nil && t.responses
+}
+
+func (t *Turn) SkipPublish(reason string) {
+	if t == nil {
+		return
+	}
+	t.eligible = false
+	if t.skip == "" {
+		t.skip = reason
+	}
+}
+
 func (t *Turn) Input(raw []byte, auto, native bool) {
 	if t == nil {
 		return

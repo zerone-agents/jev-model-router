@@ -148,7 +148,12 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 				_, err := w.Write(append(result, '\n'))
 				return err
 			})
-			return inference.AttemptResult{Err: e, Committed: true, InputTokens: prepared.VerifiedInput(responsesInputTokens(result))}
+			return inference.AttemptResult{
+				Err:              e,
+				Committed:        true,
+				InputTokens:      prepared.VerifiedInput(responsesInputTokens(result)),
+				SkipReusePublish: plan.Target.Provider.EffectiveProtocol() == routing.ProtocolAnthropic,
+			}
 		}
 
 		ctx, stop := context.WithCancelCause(attemptCtx)
@@ -179,7 +184,12 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 		}
 		started = true
 		inputTokens, writeErr := writeResponsesStream(ctx, w, replay, first, s.limits.IdleTimeout)
-		return inference.AttemptResult{Err: writeErr, Committed: true, InputTokens: prepared.VerifiedInput(inputTokens)}
+		return inference.AttemptResult{
+			Err:              writeErr,
+			Committed:        true,
+			InputTokens:      prepared.VerifiedInput(inputTokens),
+			SkipReusePublish: plan.Target.Provider.EffectiveProtocol() == routing.ProtocolAnthropic,
+		}
 	})
 	if finalErr != nil && !started {
 		_ = writeWithinRequest(execution.Context(), w, s.limits.IdleTimeout, func() error { writeResponsesError(w, finalErr); return nil })

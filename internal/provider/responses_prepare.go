@@ -19,10 +19,11 @@ type PreparedResponses struct {
 	stream           bool
 	hasTools         bool
 	hasImages        bool
-	hasStructuredOut bool
-	autoEffortBlock  bool
-	outputReserve    int64
-	summary          string
+	hasStructuredOut      bool
+	autoEffortBlock       bool
+	outputReserve         int64
+	explicitOutputReserve bool
+	summary               string
 }
 
 func TestResponsesRequest(maxOutputTokens int) *PreparedResponses {
@@ -115,6 +116,7 @@ func PrepareResponses(body json.RawMessage) (*PreparedResponses, error) {
 	}
 
 	var outputReserve int64 = 4096
+	explicitOutputReserve := false
 	if rawMax, ok := fields["max_output_tokens"]; ok && !isRawNull(rawMax) {
 		var num json.Number
 		dec := json.NewDecoder(bytes.NewReader(rawMax))
@@ -127,6 +129,7 @@ func PrepareResponses(body json.RawMessage) (*PreparedResponses, error) {
 			return nil, routing.Fail("invalid_request", "max_output_tokens must be a positive integer")
 		}
 		outputReserve = rat.Num().Int64()
+		explicitOutputReserve = true
 	}
 
 	hasImages := responsesInputHasImages(rawInput)
@@ -138,10 +141,11 @@ func PrepareResponses(body json.RawMessage) (*PreparedResponses, error) {
 		stream:           stream,
 		hasTools:         hasTools,
 		hasImages:        hasImages,
-		hasStructuredOut: hasStructuredOut,
-		autoEffortBlock:  autoEffortBlock,
-		outputReserve:    outputReserve,
-		summary:          summary,
+		hasStructuredOut:      hasStructuredOut,
+		autoEffortBlock:       autoEffortBlock,
+		outputReserve:         outputReserve,
+		explicitOutputReserve: explicitOutputReserve,
+		summary:               summary,
 	}, nil
 }
 
@@ -305,13 +309,16 @@ func extractResponsesContentText(raw json.RawMessage) string {
 }
 
 // Check enforces protocol isolation, model capability flags, and (for Chat
-// Completions upstreams) strict lossless conversion validation.
-// Responses -> Anthropic stays explicitly isolated until P2.
+// Completions and Anthropic Messages upstreams) strict lossless conversion validation.
 func (p *PreparedResponses) Check(t routing.Target) error {
 	switch t.Provider.EffectiveProtocol() {
 	case routing.ProtocolOpenAIResponses:
 	case routing.ProtocolOpenAI:
 		if _, err := buildChatBodyFromResponses(t, p); err != nil {
+			return err
+		}
+	case routing.ProtocolAnthropic:
+		if _, err := buildAnthropicBodyFromResponses(t, p); err != nil {
 			return err
 		}
 	default:
@@ -486,7 +493,7 @@ func (p *PreparedResponses) Projection() routing.Request {
 
 func (p *PreparedResponses) Estimate(_ routing.Target) (routing.ContextEstimate, bool, error) {
 	e := routing.ContextEstimate{
-		ExplicitReserve: p.outputReserve != 4096,
+		ExplicitReserve: p.explicitOutputReserve,
 		Method:          routing.NativeContextEstimatorVersion,
 		OutputReserve:   p.outputReserve,
 		CoverageKnown:   true,

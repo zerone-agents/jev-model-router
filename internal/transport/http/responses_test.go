@@ -167,7 +167,7 @@ func TestResponsesStatefulRejectionsZeroUpstreamCalls(t *testing.T) {
 }
 
 func TestResponsesExplicitIsolationAndStreamFallback(t *testing.T) {
-	t.Run("explicit anthropic target still rejected until P2", func(t *testing.T) {
+	t.Run("explicit anthropic target accepts compatible request in P2 PR-1", func(t *testing.T) {
 		gen := &fakeResponsesGen{}
 		h := newResponsesTestHandler(baseResponsesSnapshot(), gen)
 		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"anth-only","input":"hi"}`))
@@ -175,8 +175,24 @@ func TestResponsesExplicitIsolationAndStreamFallback(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("model anth-only: expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if gen.upstreamCalls.Load() != 1 {
+			t.Fatalf("expected 1 upstream call, got %d", gen.upstreamCalls.Load())
+		}
+	})
+
+	t.Run("explicit anthropic target rejects incompatible reasoning field with 422", func(t *testing.T) {
+		gen := &fakeResponsesGen{}
+		h := newResponsesTestHandler(baseResponsesSnapshot(), gen)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{"model":"anth-only","input":"hi","reasoning":{"effort":"high"}}`))
+		req.Header.Set("Authorization", "Bearer test-inference")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
 		if rec.Code != 422 {
-			t.Fatalf("model anth-only: expected 422, got %d body=%s", rec.Code, rec.Body.String())
+			t.Fatalf("model anth-only with reasoning: expected 422, got %d body=%s", rec.Code, rec.Body.String())
 		}
 		if gen.upstreamCalls.Load() != 0 {
 			t.Fatalf("expected 0 upstream calls, got %d", gen.upstreamCalls.Load())
