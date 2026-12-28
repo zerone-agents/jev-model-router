@@ -352,6 +352,59 @@ func TestMessagesToResponsesHTTPSSEOrderingAndSnapshotDedup(t *testing.T) {
 					t.Fatalf("expected ordered blocks {0: \"A\", 1: \"C\"}, got %#v\nbody:\n%s", blocks, body)
 				}
 			})
+
+			t.Run("open tool(0) then msg(1) with out-of-order B then A emits tool, A, B", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd4\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[]}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"m1\",\"content_index\":1,\"delta\":\"B\"}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd4\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\",\"arguments\":\"{}\"},{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"B\"}]}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[1] != "A" || blocks[2] != "B" || len(blocks) != 2 {
+					t.Fatalf("expected tool at 0 and text {1: \"A\", 2: \"B\"}, got %#v\nbody:\n%s", blocks, body)
+				}
+			})
+
+			t.Run("msg(0, [empty, C]) then tool(1) then delta(m/0, A) emits A, C, tool", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd5\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"\"},{\"type\":\"output_text\",\"text\":\"C\"}]}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"C\"}]}}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd5\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"C\"}]},{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\",\"arguments\":\"{}\"}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[0] != "A" || blocks[1] != "C" || len(blocks) != 2 {
+					t.Fatalf("expected text {0: \"A\", 1: \"C\"} and tool at 2, got %#v\nbody:\n%s", blocks, body)
+				}
+				if !strings.Contains(body, `{"content_block":{"id":"c1","input":{},"name":"f1","type":"tool_use"},"index":2,"type":"content_block_start"}`) {
+					t.Fatalf("expected tool_use at index 2, got:\n%s", body)
+				}
+			})
+
+			t.Run("content_part.added 1=C before 0=A emits 0=A and 1=C", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd6\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[]}}\n\n" +
+					"event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":1,\"part\":{\"type\":\"output_text\",\"text\":\"C\"}}\n\n" +
+					"event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"A\"}}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd6\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"C\"}]}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[0] != "A" || blocks[1] != "C" || len(blocks) != 2 {
+					t.Fatalf("expected ordered blocks {0: \"A\", 1: \"C\"}, got %#v\nbody:\n%s", blocks, body)
+				}
+			})
 		})
 	}
 }

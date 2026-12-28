@@ -284,24 +284,60 @@ func (s *responsesToMessagesStream) addBuffered(n int) error {
 	return nil
 }
 
-func (s *responsesToMessagesStream) hasEarlierOpenTextBlock(tb *respToMsgTextBlock) bool {
-	if tb.key.itemID == "" {
+// canOpenBlock enforces unified (output_index, content_index) scheduling across
+// both text and tool blocks so no higher block can jump ahead of an unfinished
+// or not-yet-arrived lower block.
+func (s *responsesToMessagesStream) canOpenBlock(itemID string, isText bool, contentIdx int) bool {
+	if s.openIdx != -1 {
 		return false
 	}
-	for _, entry := range s.blockOrder {
-		other, ok := entry.(*respToMsgTextBlock)
-		if !ok {
-			continue
+	if myOut, hasMyOut := s.itemOutputIndex[itemID]; hasMyOut {
+		// Wait for all lower output_index items to finish and close.
+		for _, entry := range s.blockOrder {
+			switch other := entry.(type) {
+			case *respToMsgTextBlock:
+				if other.stopped {
+					continue
+				}
+				if otherOut, ok := s.itemOutputIndex[other.key.itemID]; ok && otherOut < myOut {
+					return false
+				}
+			case *respToMsgToolBlock:
+				if other.stopped {
+					continue
+				}
+				if otherOut, ok := s.itemOutputIndex[other.itemID]; ok && otherOut < myOut {
+					return false
+				}
+			}
 		}
-		if other.key.itemID == tb.key.itemID && other.key.contentIndex < tb.key.contentIndex && !other.stopped {
-			return true
+		if !s.terminalSeen {
+			for idx := 0; idx < myOut; idx++ {
+				if _, exists := s.outputIndexOwner[idx]; !exists {
+					return false
+				}
+			}
 		}
 	}
-	return false
+	if isText && contentIdx > 0 {
+		for c := 0; c < contentIdx; c++ {
+			earlier := s.textBlocks[respTextKey{itemID: itemID, contentIndex: c}]
+			if earlier == nil {
+				if !s.terminalSeen {
+					return false
+				}
+				continue
+			}
+			if !earlier.stopped {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *responsesToMessagesStream) openTextBlock(tb *respToMsgTextBlock) {
-	if tb.started || s.openIdx != -1 || s.hasEarlierOpenTextBlock(tb) {
+	if tb.started || !s.canOpenBlock(tb.key.itemID, true, tb.key.contentIndex) {
 		return
 	}
 	tb.anthIndex = s.nextAnthIdx
@@ -342,7 +378,7 @@ func (s *responsesToMessagesStream) closeTextBlock(tb *respToMsgTextBlock) {
 }
 
 func (s *responsesToMessagesStream) openToolBlock(tb *respToMsgToolBlock) {
-	if tb.started || s.openIdx != -1 {
+	if tb.started || !s.canOpenBlock(tb.itemID, false, 0) {
 		return
 	}
 	tb.anthIndex = s.nextAnthIdx
@@ -403,7 +439,7 @@ func (s *responsesToMessagesStream) emitTextDelta(tb *respToMsgTextBlock, delta 
 			return err
 		}
 		tb.pendingBuf.WriteString(delta)
-		if s.openIdx == -1 && !s.hasEarlierOpenTextBlock(tb) {
+		if s.canOpenBlock(tb.key.itemID, true, tb.key.contentIndex) {
 			s.openTextBlock(tb)
 		}
 		return nil
@@ -432,7 +468,7 @@ func (s *responsesToMessagesStream) emitToolDelta(tb *respToMsgToolBlock, delta 
 			return err
 		}
 		tb.pendingBuf.WriteString(delta)
-		if s.openIdx == -1 {
+		if s.canOpenBlock(tb.itemID, false, 0) {
 			s.openToolBlock(tb)
 		}
 		return nil
@@ -482,47 +518,65 @@ func (s *responsesToMessagesStream) reconcileToolArgs(tb *respToMsgToolBlock, fu
 }
 
 func (s *responsesToMessagesStream) flushPending() error {
-	if s.openIdx != -1 {
-		return nil
-	}
-	for _, entry := range s.blockOrder {
-		switch b := entry.(type) {
-		case *respToMsgTextBlock:
-			if b.stopped {
-				continue
-			}
-			if s.hasEarlierOpenTextBlock(b) {
-				continue
-			}
-			if !b.started && (b.pendingBuf.Len() > 0 || b.done) {
-				s.openTextBlock(b)
-			}
-			if b.started && b.done {
-				s.closeTextBlock(b)
-				continue
-			}
-			if b.started {
-				return nil
-			}
-		case *respToMsgToolBlock:
-			if b.stopped {
-				continue
-			}
-			if !b.started {
-				s.openToolBlock(b)
-			}
-			if b.started && b.done {
-				if err := s.closeToolBlock(b); err != nil {
-					return err
+	for {
+		if s.openIdx != -1 {
+			return nil
+		}
+		progressed := false
+		for _, entry := range s.blockOrder {
+			switch b := entry.(type) {
+			case *respToMsgTextBlock:
+				if b.stopped {
+					continue
 				}
-				continue
+				if !b.started {
+					if !(b.pendingBuf.Len() > 0 || b.done) {
+						continue
+					}
+					if !s.canOpenBlock(b.key.itemID, true, b.key.contentIndex) {
+						continue
+					}
+					s.openTextBlock(b)
+					progressed = true
+				}
+				if b.started && b.done {
+					s.closeTextBlock(b)
+					progressed = true
+					break
+				}
+				if b.started {
+					return nil
+				}
+			case *respToMsgToolBlock:
+				if b.stopped {
+					continue
+				}
+				if !b.started {
+					if !s.canOpenBlock(b.itemID, false, 0) {
+						continue
+					}
+					s.openToolBlock(b)
+					progressed = true
+				}
+				if b.started && b.done {
+					if err := s.closeToolBlock(b); err != nil {
+						return err
+					}
+					progressed = true
+					break
+				}
+				if b.started {
+					return nil
+				}
 			}
-			if b.started {
-				return nil
+			if progressed {
+				break
 			}
 		}
+		if !progressed {
+			return nil
+		}
 	}
-	return nil
 }
 
 func (s *responsesToMessagesStream) getOrCreateTextBlock(itemID string, contentIndex int) *respToMsgTextBlock {
@@ -694,7 +748,7 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			s.toolOrder = append(s.toolOrder, itemID)
 			s.blockOrder = append(s.blockOrder, tb)
 			s.seenCallIDs[callID] = true
-			if s.openIdx == -1 {
+			if s.canOpenBlock(tb.itemID, false, 0) {
 				s.openToolBlock(tb)
 			}
 			return nil
@@ -720,7 +774,7 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if tb.stopped || tb.done {
 				return nativeError(502)
 			}
-			if s.openIdx == -1 && !s.hasEarlierOpenTextBlock(tb) {
+			if s.canOpenBlock(tb.key.itemID, true, tb.key.contentIndex) {
 				s.openTextBlock(tb)
 			}
 			if env.Part.Text != nil && *env.Part.Text != "" {
@@ -935,12 +989,12 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 				return err
 			}
 		}
-		// Reconcile terminal output BEFORE emitting content_block_stop so missing
-		// suffixes for already-added tools can still be emitted legally.
+		// Mark terminalSeen BEFORE flushing so higher-index blocks are no longer
+		// held waiting for lower indices that do not exist in the final response.
+		s.terminalSeen = true
 		if err := s.reconcileTerminalOutput(); err != nil {
 			return err
 		}
-		s.terminalSeen = true
 		return nil
 
 	case "response.failed", "error":
@@ -1079,6 +1133,23 @@ func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
 }
 
 func (s *responsesToMessagesStream) finalizeTerminal() error {
+	// Strong post-condition: never emit message_delta/message_stop if any block
+	// remains open, unemitted, or has unflushed pending bytes.
+	if s.openIdx != -1 {
+		return nativeError(502)
+	}
+	for _, entry := range s.blockOrder {
+		switch b := entry.(type) {
+		case *respToMsgTextBlock:
+			if !b.stopped || b.pendingBuf.Len() > 0 {
+				return nativeError(502)
+			}
+		case *respToMsgToolBlock:
+			if !b.stopped || b.pendingBuf.Len() > 0 {
+				return nativeError(502)
+			}
+		}
+	}
 	stopReason, err := mapResponsesStatusToAnthropicStop(s.terminalStatus, s.terminalReason, len(s.toolBlocks))
 	if err != nil {
 		return err
