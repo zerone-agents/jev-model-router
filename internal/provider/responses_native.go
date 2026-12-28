@@ -56,10 +56,14 @@ func (g *bifrostGenerator) completeResponses(ctx context.Context, t routing.Targ
 	defer bc.Cancel()
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
-	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAI {
+	switch t.Provider.EffectiveProtocol() {
+	case routing.ProtocolOpenAI:
 		return completeResponsesViaChat(bc, client, t, p)
+	case routing.ProtocolAnthropic:
+		return completeResponsesViaAnthropic(bc, client, t, p)
+	default:
+		return completeNativeResponses(bc, client, t, p)
 	}
-	return completeNativeResponses(bc, client, t, p)
 }
 
 func (g *bifrostGenerator) streamResponses(ctx context.Context, t routing.Target, p *PreparedResponses) (ResponsesStream, error) {
@@ -75,10 +79,14 @@ func (g *bifrostGenerator) streamResponses(ctx context.Context, t routing.Target
 	bc := schemas.NewBifrostContext(ctx, time.Time{})
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
-	if t.Provider.EffectiveProtocol() == routing.ProtocolOpenAI {
+	switch t.Provider.EffectiveProtocol() {
+	case routing.ProtocolOpenAI:
 		return streamResponsesViaChat(bc, client, t, p, release)
+	case routing.ProtocolAnthropic:
+		return streamResponsesViaAnthropic(bc, client, t, p, release)
+	default:
+		return streamNativeResponses(bc, client, t, p, release)
 	}
-	return streamNativeResponses(bc, client, t, p, release)
 }
 
 func completeNativeResponses(ctx *schemas.BifrostContext, client *bifrost.Bifrost, target routing.Target, prepared *PreparedResponses) (json.RawMessage, error) {

@@ -93,16 +93,56 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		defer c.Close()
 	}
 
+	anthUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body := string(b)
+		if strings.Contains(body, `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if strings.Contains(body, `"tool_result"`) && strings.Contains(body, `"tu_anth_sse_1"`) && strings.Contains(body, `"anth-sse-res"`) {
+				_, _ = w.Write([]byte(
+					"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_as2\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" +
+						"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+						"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"anth-sse-replayed-ok\"}}\n\n" +
+						"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+						"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n" +
+						"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+				))
+				return
+			}
+			_, _ = w.Write([]byte(
+				"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_as1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":5,\"output_tokens\":1}}}\n\n" +
+					"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+					"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"calling-sse \"}}\n\n" +
+					"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+					"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_anth_sse_1\",\"name\":\"anth_tool\",\"input\":{}}}\n\n" +
+					"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}}\n\n" +
+					"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n" +
+					"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":6}}\n\n" +
+					"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+			))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body, `"tool_result"`) && strings.Contains(body, `"tu_anth_1"`) && strings.Contains(body, `"anth-res"`) {
+			_, _ = w.Write([]byte(`{"id":"msg_a2","type":"message","role":"assistant","content":[{"type":"text","text":"anth-replayed-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":15,"output_tokens":4}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"msg_a1","type":"message","role":"assistant","content":[{"type":"text","text":"calling-json"},{"type":"tool_use","id":"tu_anth_1","name":"anth_tool","input":{"city":"Tokyo"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":5,"output_tokens":8}}`))
+	}))
+	defer anthUpstream.Close()
+
 	snap := routing.Snapshot{
 		Version:  1,
 		Decision: routing.DecisionConfig{BaseURL: "http://dec", Model: "jev", SecretRef: "env:DEC"},
 		Providers: []routing.Provider{
 			{ID: "p-chat", BaseURL: chatUpstream.URL + "/v1", SecretRef: "env:K", Protocol: routing.ProtocolOpenAI},
 			{ID: "p-resp", BaseURL: respUpstream.URL + "/v1", SecretRef: "env:K", Protocol: routing.ProtocolOpenAIResponses},
+			{ID: "p-anth", BaseURL: anthUpstream.URL + "/v1", SecretRef: "env:K", Protocol: routing.ProtocolAnthropic},
 		},
 		Models: []routing.Model{
 			{ID: "chat-m", ProviderID: "p-chat", UpstreamName: "chat-up", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000, Tools: true}},
 			{ID: "resp-m", ProviderID: "p-resp", UpstreamName: "resp-up", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000, Tools: true}},
+			{ID: "anth-m", ProviderID: "p-anth", UpstreamName: "anth-up", Enabled: true, Capabilities: routing.Capabilities{ContextLimit: 128000, Tools: true}},
 		},
 	}
 	h := NewHandler(nil, responsesTestStore{snapshot: snap}, &routing.Planner{Check: provider.Check, PrepareCheck: provider.PrepareCheck}, &routing.Executor{Generator: gen}, func(string) (management.Principal, error) {
@@ -118,6 +158,7 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		"JEV_API_KEY=test-inference",
 		"JEV_CHAT_MODEL=chat-m",
 		"JEV_RESP_MODEL=resp-m",
+		"JEV_ANTH_MODEL=anth-m",
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

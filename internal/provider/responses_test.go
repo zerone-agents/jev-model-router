@@ -162,7 +162,7 @@ func TestBidirectionalProtocolIsolation(t *testing.T) {
 		t.Fatal("expected Messages Check to reject openai_responses target")
 	}
 
-	// /v1/responses -> openai enabled in PR-2; anthropic remains isolated until P2.
+	// /v1/responses -> openai enabled in P1 PR-2; anthropic enabled in P2 PR-1.
 	respPrep, err := PrepareResponses(json.RawMessage(`{"model":"m","input":"hi"}`))
 	if err != nil {
 		t.Fatalf("PrepareResponses failed: %v", err)
@@ -170,8 +170,8 @@ func TestBidirectionalProtocolIsolation(t *testing.T) {
 	if err := respPrep.Check(chatTarget); err != nil {
 		t.Fatalf("expected Responses Check to allow valid request to openai chat target in PR-2, got %v", err)
 	}
-	if err := respPrep.Check(anthTarget); err == nil {
-		t.Fatal("expected Responses Check to reject anthropic target")
+	if err := respPrep.Check(anthTarget); err != nil {
+		t.Fatalf("expected Responses Check to allow valid request to anthropic target in P2 PR-1, got %v", err)
 	}
 	if err := respPrep.Check(respTarget); err != nil {
 		t.Fatalf("expected Responses Check to allow openai_responses target, got %v", err)

@@ -65,6 +65,12 @@ func newAnthropicUpstreamReader(reader io.Reader, state *anthropicUpstreamValida
 	scanner.Buffer(make([]byte, 8192), nativeFrameLimit+1)
 	return &anthropicUpstreamReader{scanner: scanner, state: state}
 }
+
+func newAnthropicSSEEventReader(reader io.Reader, accept func(string, []byte) error) providerUtils.SSEEventReader {
+	scanner := bufio.NewScanner(&nativeBoundedReader{reader: reader, remaining: nativeStreamLimit + 1})
+	scanner.Buffer(make([]byte, 8192), nativeFrameLimit+1)
+	return &anthropicUpstreamReader{scanner: scanner, accept: accept}
+}
 func (r *anthropicUpstreamReader) fail(e error) (string, []byte, error) {
 	if r.state != nil {
 		r.state.mu.Lock()

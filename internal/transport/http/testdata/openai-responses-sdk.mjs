@@ -11,6 +11,7 @@ const baseURL = process.env.JEV_BASE_URL;
 const apiKey = process.env.JEV_API_KEY || "test-inference";
 const respModel = process.env.JEV_RESP_MODEL || "resp-m";
 const chatModel = process.env.JEV_CHAT_MODEL || "chat-m";
+const anthModel = process.env.JEV_ANTH_MODEL || "anth-m";
 
 const client = new OpenAI({ baseURL, apiKey, maxRetries: 0 });
 
@@ -182,5 +183,80 @@ for await (const chunk of chatStream) {
 assert.equal(callId, "call_1");
 assert.equal(accArgs, "{}");
 assert.equal(finishReason, "tool_calls");
+
+// 6. P2 PR-1 Path A: Responses -> Anthropic JSON (text + tool call, then replay output + tool result)
+const anthToolDef = [
+  {
+    type: "function",
+    name: "anth_tool",
+    strict: false,
+    parameters: { type: "object", properties: { city: { type: "string" } } },
+  },
+];
+const anthJson1 = await client.responses.create({
+  model: anthModel,
+  input: "anth json weather",
+  tools: anthToolDef,
+});
+assert.equal(anthJson1.model, anthModel);
+assert.equal(anthJson1.usage.input_tokens, 55);
+assert.equal(anthJson1.usage.input_tokens_details.cached_tokens, 40);
+assert.ok(Array.isArray(anthJson1.output) && anthJson1.output.length === 2);
+const anthJsonFc = anthJson1.output.find((item) => item.type === "function_call");
+assert.ok(anthJsonFc && anthJsonFc.call_id === "tu_anth_1");
+assert.match(JSON.stringify(anthJson1.output), /calling-json/);
+
+const anthJson2 = await client.responses.create({
+  model: anthModel,
+  input: [
+    { role: "user", content: "anth json weather" },
+    ...anthJson1.output,
+    { type: "function_call_output", call_id: anthJsonFc.call_id, output: "anth-res" },
+  ],
+  tools: anthToolDef,
+});
+assert.equal(anthJson2.model, anthModel);
+assert.match(JSON.stringify(anthJson2.output), /anth-replayed-ok/);
+
+// 7. P2 PR-1 Path A: Responses -> Anthropic SSE (text + tool call, then replay output + tool result)
+const anthStream1 = await client.responses.create({
+  model: anthModel,
+  input: "anth sse weather",
+  tools: anthToolDef,
+  stream: true,
+});
+let anthSseText1 = "";
+let anthSseCompleted1 = null;
+for await (const ev of anthStream1) {
+  if (ev.type === "response.output_text.delta") anthSseText1 += ev.delta;
+  if (ev.type === "response.completed") anthSseCompleted1 = ev.response;
+}
+assert.equal(anthSseText1, "calling-sse ");
+assert.ok(anthSseCompleted1 && anthSseCompleted1.model === anthModel);
+assert.equal(anthSseCompleted1.usage.input_tokens, 55);
+assert.equal(anthSseCompleted1.usage.input_tokens_details.cached_tokens, 40);
+assert.equal(anthSseCompleted1.output.length, 2);
+const anthSseFc = anthSseCompleted1.output.find((item) => item.type === "function_call");
+assert.ok(anthSseFc && anthSseFc.call_id === "tu_anth_sse_1");
+assert.equal(anthSseFc.arguments, '{"city":"Tokyo"}');
+
+const anthStream2 = await client.responses.create({
+  model: anthModel,
+  input: [
+    { role: "user", content: "anth sse weather" },
+    ...anthSseCompleted1.output,
+    { type: "function_call_output", call_id: anthSseFc.call_id, output: "anth-sse-res" },
+  ],
+  tools: anthToolDef,
+  stream: true,
+});
+let anthSseText2 = "";
+let anthSseDone2 = false;
+for await (const ev of anthStream2) {
+  if (ev.type === "response.output_text.delta") anthSseText2 += ev.delta;
+  if (ev.type === "response.completed") anthSseDone2 = true;
+}
+assert.equal(anthSseText2, "anth-sse-replayed-ok");
+assert.equal(anthSseDone2, true);
 
 console.log("OPENAI_SDK_OK");

@@ -16,6 +16,7 @@ type AttemptResult struct {
 	Err                        error
 	Committed                  bool
 	RetryableGenerationFailure bool
+	SkipReusePublish           bool
 }
 type AttemptRunner func(context.Context, routing.Plan, int) AttemptResult
 type AttemptSummary = routing.AttemptSummary
@@ -117,7 +118,12 @@ func (r *Request) Execute(req routing.Request, check func(routing.Target) error,
 		}
 		var winner reuse.Decision
 		if result.Err == nil && r.Turn != nil {
-			winner = reuse.Decision{QueryID: r.record.QueryID, Version: plan.ConfigVersion, Model: plan.ModelID, Target: string(plan.Target.HealthIdentity()), Effort: plan.EffectiveEffort}
+			if result.SkipReusePublish {
+				r.Turn.SkipPublish("cross_protocol")
+				r.record.QueryID = r.record.RequestID
+			} else {
+				winner = reuse.Decision{QueryID: r.record.QueryID, Version: plan.ConfigVersion, Model: plan.ModelID, Target: string(plan.Target.HealthIdentity()), Effort: plan.EffectiveEffort}
+			}
 		}
 		plan.Close()
 		result.Err = terminalError(r.ctx, result.Err)
