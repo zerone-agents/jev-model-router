@@ -317,18 +317,23 @@ assert.ok(rsCompleted && rsCompleted.output?.[0]?.type === "reasoning");
 assert.equal(rsCompleted.output[0].summary?.[0]?.text, "think-1 think-2");
 
 // 8. Late reasoning_content after text fails closed instead of silently dropping on replay
-await assert.rejects(async () => {
-  const lateStream = await client.responses.create({
-    model: chatModel,
-    input: "late reasoning stream",
-    stream: true,
-  });
-  for await (const ev of lateStream) {
-    if (ev.type === "response.completed") {
-      throw new Error("unexpected response.completed on late reasoning stream");
+let sawLateCompleted = false;
+await assert.rejects(
+  async () => {
+    const lateStream = await client.responses.create({
+      model: chatModel,
+      input: "late reasoning stream",
+      stream: true,
+    });
+    for await (const ev of lateStream) {
+      if (ev.type === "response.completed") {
+        sawLateCompleted = true;
+      }
     }
-  }
-});
+  },
+  (err) => err?.code === "upstream_error",
+);
+assert.equal(sawLateCompleted, false);
 
 await assert.rejects(
   () =>
