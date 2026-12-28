@@ -316,4 +316,33 @@ assert.equal(rsText, "rs-sse-ok");
 assert.ok(rsCompleted && rsCompleted.output?.[0]?.type === "reasoning");
 assert.equal(rsCompleted.output[0].summary?.[0]?.text, "think-1 think-2");
 
+// 8. Late reasoning_content after text fails closed instead of silently dropping on replay
+await assert.rejects(async () => {
+  const lateStream = await client.responses.create({
+    model: chatModel,
+    input: "late reasoning stream",
+    stream: true,
+  });
+  for await (const ev of lateStream) {
+    if (ev.type === "response.completed") {
+      throw new Error("unexpected response.completed on late reasoning stream");
+    }
+  }
+});
+
+await assert.rejects(
+  () =>
+    client.responses.create({
+      model: chatModel,
+      input: [
+        { role: "user", content: "hi" },
+        { id: "rs_1", type: "reasoning", status: "completed", summary: [{ type: "summary_text", text: "think" }] },
+        { id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "text" }] },
+        { id: "rs_2", type: "reasoning", status: "completed", summary: [{ type: "summary_text", text: "LATE" }] },
+        { role: "user", content: "next" },
+      ],
+    }),
+  (err) => err?.status === 422,
+);
+
 console.log("OPENAI_SDK_OK");

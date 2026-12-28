@@ -540,6 +540,9 @@ func (s *chatToResponsesStream) processChunk(raw []byte) error {
 	s.ensureStarted(chunk.ID, chunk.Created)
 	ch := chunk.Choices[0]
 	if ch.Delta.ReasoningContent != nil && *ch.Delta.ReasoningContent != "" {
+		if s.msgOpened || len(s.toolOrder) > 0 {
+			return routing.Fail("upstream_error", "upstream reasoning_content received after assistant content or tool_calls cannot be losslessly replayed")
+		}
 		rs := s.ensureReasoningOpen()
 		rs.buf.WriteString(*ch.Delta.ReasoningContent)
 		s.emit("response.reasoning_summary_text.delta", map[string]any{

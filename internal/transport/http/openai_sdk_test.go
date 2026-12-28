@@ -25,6 +25,16 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		body := string(b)
 		if strings.Contains(body, `"stream":true`) {
 			w.Header().Set("Content-Type", "text/event-stream")
+			if strings.Contains(body, "late reasoning stream") {
+				_, _ = w.Write([]byte(
+					"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"think\"}}]}\n\n" +
+						"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"text\"}}]}\n\n" +
+						"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"LATE\"}}]}\n\n" +
+						"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+						"data: [DONE]\n\n",
+				))
+				return
+			}
 			if strings.Contains(body, "reasoning stream") {
 				_, _ = w.Write([]byte(
 					"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"think-1 \"}}]}\n\n" +

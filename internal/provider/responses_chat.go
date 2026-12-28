@@ -300,8 +300,8 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 				if rc := consumePendingReasoning(); rc != "" {
 					msg["reasoning_content"] = rc
 				}
-			} else {
-				pendingReasoning = nil
+			} else if len(pendingReasoning) > 0 {
+				return nil, false, false, routing.Fail("unsupported_request", "reasoning summary cannot be attached without a following assistant message or function_call")
 			}
 			out = append(out, msg)
 		case "function_call":
@@ -344,7 +344,9 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 			}
 			out = append(out, msg)
 		case "function_call_output":
-			pendingReasoning = nil
+			if len(pendingReasoning) > 0 {
+				return nil, false, false, routing.Fail("unsupported_request", "reasoning summary cannot be attached without a following assistant message or function_call")
+			}
 			if err := checkAllowedKeys(item, "function_call_output", "type", "id", "call_id", "output", "status"); err != nil {
 				return nil, false, false, err
 			}
@@ -367,6 +369,9 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 		default:
 			return nil, false, false, routing.Fail("unsupported_request", "unsupported Responses input item type for Chat conversion: "+itemType)
 		}
+	}
+	if len(pendingReasoning) > 0 {
+		return nil, false, false, routing.Fail("unsupported_request", "reasoning summary cannot be attached without a following assistant message or function_call")
 	}
 	return out, hasSystem, hasDeveloper, nil
 }

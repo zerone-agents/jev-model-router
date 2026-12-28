@@ -947,10 +947,65 @@ func TestChatToResponsesReasoningOptionA(t *testing.T) {
 			{"encrypted_content", `[{"type":"reasoning","encrypted_content":"abc"},{"role":"user","content":"hi"}]`},
 			{"raw content", `[{"type":"reasoning","content":[{"type":"reasoning_text","text":"raw"}]},{"role":"user","content":"hi"}]`},
 			{"unknown summary type", `[{"type":"reasoning","summary":[{"type":"other","text":"x"}]},{"role":"user","content":"hi"}]`},
+			{"unattached before user message", `[{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"LATE"}]},{"role":"user","content":"next"}]`},
+			{"unattached before system message", `[{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"LATE"}]},{"role":"system","content":"sys"}]`},
+			{"unattached before developer message", `[{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"LATE"}]},{"role":"developer","content":"dev"}]`},
+			{"unattached before function_call_output", `[{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"LATE"}]},{"type":"function_call_output","call_id":"call_1","output":"ok"}]`},
+			{"unattached at end of input array", `[{"role":"user","content":"hi"},{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"LATE"}]}]`},
+			{"replay with late reasoning before user", `[{"role":"user","content":"hi"},{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"think"}]},{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"text"}]},{"id":"rs_2","type":"reasoning","summary":[{"type":"summary_text","text":"LATE"}]},{"role":"user","content":"next"}]`},
 		} {
-			if _, _, _, err := convertResponsesInputToChat(json.RawMessage(tc.input)); err == nil {
+			_, _, _, err := convertResponsesInputToChat(json.RawMessage(tc.input))
+			if err == nil {
 				t.Fatalf("expected error for %s", tc.name)
 			}
+			var re *routing.Error
+			if !errors.As(err, &re) || re.Code != "unsupported_request" {
+				t.Fatalf("expected unsupported_request for %s, got %v", tc.name, err)
+			}
+		}
+	})
+
+	t.Run("SSE rejects late reasoning_content after assistant content or tool_calls", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			chunks []string
+		}{
+			{
+				name: "think then text then LATE",
+				chunks: []string{
+					`{"id":"cs_l1","created":1,"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"think"}}]}`,
+					`{"id":"cs_l1","created":1,"choices":[{"index":0,"delta":{"content":"text"}}]}`,
+					`{"id":"cs_l1","created":1,"choices":[{"index":0,"delta":{"reasoning_content":"LATE"}}]}`,
+				},
+			},
+			{
+				name: "tool_call then LATE",
+				chunks: []string{
+					`{"id":"cs_l2","created":1,"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
+					`{"id":"cs_l2","created":1,"choices":[{"index":0,"delta":{"reasoning_content":"LATE"}}]}`,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := &chatToResponsesStream{
+					target: routing.Target{Model: routing.Model{ID: "ext-m"}},
+					tools:  map[int]*chatToolState{},
+				}
+				var gotErr error
+				for _, ch := range tc.chunks {
+					if err := s.processChunk([]byte(ch)); err != nil {
+						gotErr = err
+						break
+					}
+				}
+				if gotErr == nil {
+					t.Fatalf("expected error for %s", tc.name)
+				}
+				var re *routing.Error
+				if !errors.As(gotErr, &re) || re.Code != "upstream_error" {
+					t.Fatalf("expected upstream_error for %s, got %v", tc.name, gotErr)
+				}
+			})
 		}
 	})
 }
