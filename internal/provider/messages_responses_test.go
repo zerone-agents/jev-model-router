@@ -478,6 +478,38 @@ func TestMessagesToResponsesStreamBoundaries(t *testing.T) {
 					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"ok\"}\n\n" +
 					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r26\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n",
 			},
+			{
+				"missing response.created before content_part.done",
+				"event: response.content_part.done\ndata: {\"type\":\"response.content_part.done\",\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"A\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r27\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n",
+			},
+			{
+				"message output_item.done omits previously emitted text",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r28\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[]}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r28\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n",
+			},
+			{
+				"content added after message output_item.done",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r29\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":1,\"delta\":\"B\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r29\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"B\"}]}]}}\n\n",
+			},
+			{
+				"message output_item.added contains refusal content",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r30\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"no\"}]}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r30\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n",
+			},
+			{
+				"outer and nested output_index conflict on output_item.added",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r31\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"output_index\":1}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r31\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{}\"}]}}\n\n",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

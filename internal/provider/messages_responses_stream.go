@@ -69,6 +69,7 @@ func streamMessagesViaResponses(ctx *schemas.BifrostContext, client *bifrost.Bif
 		seenCallIDs:      map[string]bool{},
 		outputIndexOwner: map[int]string{},
 		itemOutputIndex:  map[string]int{},
+		doneMsgItems:     map[string]bool{},
 		openIdx:          -1,
 	}, nil
 }
@@ -141,6 +142,7 @@ type responsesToMessagesStream struct {
 	seenCallIDs      map[string]bool
 	outputIndexOwner map[int]string
 	itemOutputIndex  map[string]int
+	doneMsgItems     map[string]bool
 
 	queue []MessageEvent
 }
@@ -565,6 +567,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 	} else if env.Type != "" && env.Type != eventType {
 		return nativeError(502)
 	}
+	if !s.started && eventType != "response.created" && eventType != "response.failed" && eventType != "error" && eventType != "keepalive" {
+		return nativeError(502)
+	}
 
 	switch eventType {
 	case "response.created", "response.in_progress":
@@ -602,9 +607,23 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		if env.Item == nil {
 			return nativeError(502)
 		}
+		if env.OutputIndex != nil && env.Item.OutputIndex != nil && *env.OutputIndex != *env.Item.OutputIndex {
+			return nativeError(502)
+		}
 		s.ensureMessageStart("")
 		switch env.Item.Type {
 		case "message":
+			if env.Item.ID != "" && s.doneMsgItems[env.Item.ID] {
+				return nativeError(502)
+			}
+			for _, rc := range env.Item.Content {
+				var part struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" {
+					return nativeError(502)
+				}
+			}
 			outIdx := env.OutputIndex
 			if outIdx == nil {
 				outIdx = env.Item.OutputIndex
@@ -665,6 +684,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		s.ensureMessageStart("")
 		switch env.Part.Type {
 		case "output_text":
+			if env.ItemID != "" && s.doneMsgItems[env.ItemID] {
+				return nativeError(502)
+			}
 			if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
 				return err
 			}
@@ -686,6 +708,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		}
 
 	case "response.output_text.delta":
+		if env.ItemID != "" && s.doneMsgItems[env.ItemID] {
+			return nativeError(502)
+		}
 		if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
 			return err
 		}
@@ -694,6 +719,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		return s.emitTextDelta(tb, env.Delta)
 
 	case "response.output_text.done":
+		if env.ItemID != "" && s.doneMsgItems[env.ItemID] {
+			return nativeError(502)
+		}
 		if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
 			return err
 		}
@@ -715,6 +743,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		return s.flushPending()
 
 	case "response.content_part.done":
+		if env.ItemID != "" && s.doneMsgItems[env.ItemID] {
+			return nativeError(502)
+		}
 		if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
 			return err
 		}
@@ -770,8 +801,14 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		if env.Item == nil {
 			return nativeError(502)
 		}
+		if env.OutputIndex != nil && env.Item.OutputIndex != nil && *env.OutputIndex != *env.Item.OutputIndex {
+			return nativeError(502)
+		}
 		switch env.Item.Type {
 		case "message":
+			if env.Item.ID != "" && s.doneMsgItems[env.Item.ID] {
+				return nativeError(502)
+			}
 			outIdx := env.OutputIndex
 			if outIdx == nil {
 				outIdx = env.Item.OutputIndex
@@ -779,6 +816,7 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if err := s.bindOutputIndex(env.Item.ID, outIdx); err != nil {
 				return err
 			}
+			seenInDone := map[respTextKey]bool{}
 			for contentIdx, rc := range env.Item.Content {
 				var part struct {
 					Type string  `json:"type"`
@@ -787,6 +825,8 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" || part.Text == nil {
 					return nativeError(502)
 				}
+				key := respTextKey{itemID: env.Item.ID, contentIndex: contentIdx}
+				seenInDone[key] = true
 				tb := s.getOrCreateTextBlock(env.Item.ID, contentIdx)
 				if err := s.reconcileTextBlock(tb, *part.Text); err != nil {
 					return err
@@ -795,6 +835,14 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 				if s.openIdx == tb.anthIndex && tb.started {
 					s.closeTextBlock(tb)
 				}
+			}
+			for key := range s.textBlocks {
+				if key.itemID == env.Item.ID && !seenInDone[key] {
+					return nativeError(502)
+				}
+			}
+			if env.Item.ID != "" {
+				s.doneMsgItems[env.Item.ID] = true
 			}
 			return s.flushPending()
 		case "function_call":
