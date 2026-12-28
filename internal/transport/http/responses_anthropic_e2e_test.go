@@ -205,7 +205,9 @@ func TestResponsesToAnthropicE2EMultiTurnAndAutoFilter(t *testing.T) {
 			Decision:  routing.DecisionConfig{Model: "dec"},
 		}
 		planner := &routing.Planner{
-			Decider:      deciderFunc(func(context.Context, routing.DecisionConfig, routing.DecisionInput) (routing.Decision, error) { return routing.Decision{ModelID: "anth"}, nil }),
+			Decider: deciderFunc(func(context.Context, routing.DecisionConfig, routing.DecisionInput) (routing.Decision, error) {
+				return routing.Decision{ModelID: "anth"}, nil
+			}),
 			Check:        provider.Check,
 			PrepareCheck: provider.PrepareCheck,
 			Reuse:        reuse.New(reuse.DefaultConfig()).Scope(reuse.Digest{}, 16<<20),
@@ -224,6 +226,43 @@ func TestResponsesToAnthropicE2EMultiTurnAndAutoFilter(t *testing.T) {
 		}
 		if anthCalls.Load() != before {
 			t.Fatalf("expected 0 upstream calls")
+		}
+	})
+
+	t.Run("image detail rejected for direct anth (422) and bypassed under auto", func(t *testing.T) {
+		beforeAnth := anthCalls.Load()
+		beforeResp := respCalls.Load()
+		directReq := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{
+			"model":"anth",
+			"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png","detail":"high"}]}]
+		}`))
+		directReq.Header.Set("Authorization", "Bearer k")
+		directReq.Header.Set("Content-Type", "application/json")
+		directRec := httptest.NewRecorder()
+		h.ServeHTTP(directRec, directReq)
+		if directRec.Code != 422 {
+			t.Fatalf("expected 422 for direct anth with image detail, got %d body=%s", directRec.Code, directRec.Body.String())
+		}
+		if anthCalls.Load() != beforeAnth {
+			t.Fatalf("expected 0 anthropic upstream calls on 422")
+		}
+
+		autoReq := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(`{
+			"model":"auto",
+			"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png","detail":"low"}]}]
+		}`))
+		autoReq.Header.Set("Authorization", "Bearer k")
+		autoReq.Header.Set("Content-Type", "application/json")
+		autoRec := httptest.NewRecorder()
+		h.ServeHTTP(autoRec, autoReq)
+		if autoRec.Code != 200 {
+			t.Fatalf("expected 200 when auto bypasses anth for image detail, got %d body=%s", autoRec.Code, autoRec.Body.String())
+		}
+		if anthCalls.Load() != beforeAnth {
+			t.Fatalf("anthropic must not be called when image detail is set")
+		}
+		if respCalls.Load() != beforeResp+1 {
+			t.Fatalf("expected native candidate to be called once")
 		}
 	})
 }

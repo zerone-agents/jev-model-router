@@ -94,6 +94,8 @@ func TestResponsesToAnthropicRequestValidationAndDefaults(t *testing.T) {
 			{"top_p out of range", `{"model":"m-anth","input":"hi","top_p":1.1}`, "unsupported_request"},
 			{"parallel false conflicts with none", `{"model":"m-anth","input":"hi","tool_choice":"none","parallel_tool_calls":false}`, "unsupported_request"},
 			{"metadata keys rejected", `{"model":"m-anth","input":"hi","metadata":{"a":"b"}}`, "unsupported_request"},
+			{"image detail low rejected", `{"model":"m-anth","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png","detail":"low"}]}]}`, "unsupported_request"},
+			{"image detail high rejected", `{"model":"m-anth","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png","detail":"high"}]}]}`, "unsupported_request"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -238,6 +240,8 @@ func TestResponsesToAnthropicResponseConversionAndUsage(t *testing.T) {
 	t.Run("rejects unconvertible blocks and bad stop reasons", func(t *testing.T) {
 		bad := []string{
 			`{"id":"m","type":"message","role":"assistant","content":[],"stop_reason":"refusal"}`,
+			`{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":""}],"stop_reason":"refusal"}`,
+			`{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"   "}],"stop_reason":"refusal"}`,
 			`{"id":"m","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"hmm"}],"stop_reason":"end_turn"}`,
 			`{"id":"m","type":"message","role":"assistant","content":[{"type":"redacted_thinking","data":"abc"}],"stop_reason":"end_turn"}`,
 			`{"id":"m","type":"message","role":"assistant","content":[{"type":"server_tool_use","id":"s1","name":"web","input":{}}],"stop_reason":"tool_use"}`,
@@ -387,6 +391,104 @@ func TestResponsesToAnthropicStreamBoundaries(t *testing.T) {
 		for _, e := range events {
 			if e.Terminal {
 				t.Fatalf("must not emit terminal event on missing message_stop")
+			}
+		}
+	})
+
+	t.Run("duplicate key in content_block_start fails", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m6\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"ping\",\"name\":\"other\",\"input\":{}}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}}\n\n",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err == nil {
+			t.Fatalf("expected error for duplicate key in content_block_start, got events=%v", events)
+		}
+		for _, e := range events {
+			if e.Terminal {
+				t.Fatalf("must not emit terminal event on duplicate key frame")
+			}
+		}
+	})
+
+	t.Run("conflicting stop_reason updates fail", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m7\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"cut\"}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":2}}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err == nil {
+			t.Fatalf("expected error for conflicting stop_reason, got events=%v", events)
+		}
+		for _, e := range events {
+			if e.Terminal {
+				t.Fatalf("must not emit terminal event on conflicting stop_reason")
+			}
+		}
+	})
+
+	t.Run("new content_block_start after stop_reason set fails", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m8\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"late\"}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err == nil {
+			t.Fatalf("expected error for content_block_start after stop_reason, got events=%v", events)
+		}
+		for _, e := range events {
+			if e.Terminal {
+				t.Fatalf("must not emit terminal event after late content")
+			}
+		}
+	})
+
+	t.Run("cumulative usage regression fails", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m9\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":5,\"output_tokens\":1}}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":1,\"output_tokens\":0}}\n\n",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err == nil {
+			t.Fatalf("expected error for usage regression, got events=%v", events)
+		}
+		for _, e := range events {
+			if e.Terminal {
+				t.Fatalf("must not emit terminal event on usage regression")
+			}
+		}
+	})
+
+	t.Run("refusal with empty text block fails in SSE", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m10\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+			"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},\"usage\":{\"output_tokens\":1}}\n\n",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err == nil {
+			t.Fatalf("expected error for refusal with empty text block, got events=%v", events)
+		}
+		for _, e := range events {
+			if e.Terminal {
+				t.Fatalf("must not emit terminal event on empty refusal")
 			}
 		}
 	})

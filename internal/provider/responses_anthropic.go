@@ -522,6 +522,9 @@ func convertResponsesPartToAnthropicBlock(raw json.RawMessage) (any, error) {
 		if err := checkAllowedKeys(part, "input_image", "type", "image_url", "detail"); err != nil {
 			return nil, err
 		}
+		if rawDetail, ok := part["detail"]; ok && !isRawNull(rawDetail) {
+			return nil, routing.Fail("unsupported_request", "input_image.detail cannot be preserved on Anthropic upstream")
+		}
 		var imgURL string
 		if json.Unmarshal(part["image_url"], &imgURL) != nil || strings.TrimSpace(imgURL) == "" {
 			return nil, routing.Fail("invalid_request", "input_image.image_url must be a non-empty string")
@@ -718,13 +721,15 @@ func convertResponsesToolChoiceToAnthropic(raw json.RawMessage) (map[string]any,
 }
 
 type anthropicToResponsesUsage struct {
-	inputTokens        int64
-	hasInput           bool
-	cacheReadTokens    int64
-	cacheWriteTokens   int64
-	outputTokens       int64
-	hasOutput          bool
-	invalid            bool
+	inputTokens      int64
+	hasInput         bool
+	cacheReadTokens  int64
+	hasCacheRead     bool
+	cacheWriteTokens int64
+	hasCacheWrite    bool
+	outputTokens     int64
+	hasOutput        bool
+	invalid          bool
 }
 
 func (u *anthropicToResponsesUsage) apply(raw json.RawMessage) error {
@@ -752,16 +757,34 @@ func (u *anthropicToResponsesUsage) apply(raw json.RawMessage) error {
 		}
 	}
 	if parsed.InputTokens != nil {
+		if u.hasInput && *parsed.InputTokens < u.inputTokens {
+			u.invalid = true
+			return nativeError(502)
+		}
 		u.inputTokens = *parsed.InputTokens
 		u.hasInput = true
 	}
 	if parsed.CacheReadInputTokens != nil {
+		if u.hasCacheRead && *parsed.CacheReadInputTokens < u.cacheReadTokens {
+			u.invalid = true
+			return nativeError(502)
+		}
 		u.cacheReadTokens = *parsed.CacheReadInputTokens
+		u.hasCacheRead = true
 	}
 	if parsed.CacheCreationInputTokens != nil {
+		if u.hasCacheWrite && *parsed.CacheCreationInputTokens < u.cacheWriteTokens {
+			u.invalid = true
+			return nativeError(502)
+		}
 		u.cacheWriteTokens = *parsed.CacheCreationInputTokens
+		u.hasCacheWrite = true
 	}
 	if parsed.OutputTokens != nil {
+		if u.hasOutput && *parsed.OutputTokens < u.outputTokens {
+			u.invalid = true
+			return nativeError(502)
+		}
 		u.outputTokens = *parsed.OutputTokens
 		u.hasOutput = true
 	}
@@ -833,7 +856,7 @@ func convertAnthropicToResponses(raw json.RawMessage, externalModel string) (jso
 	var output []any
 	var textParts []any
 	toolCount := 0
-	textCount := 0
+	hasNonEmptyText := false
 	seenIDs := map[string]bool{}
 	msgSeq := 0
 	flushText := func() {
@@ -861,7 +884,9 @@ func convertAnthropicToResponses(raw json.RawMessage, externalModel string) (jso
 			if b.Text == nil {
 				return nil, nativeError(502)
 			}
-			textCount++
+			if strings.TrimSpace(*b.Text) != "" {
+				hasNonEmptyText = true
+			}
 			textParts = append(textParts, map[string]any{
 				"type":        "output_text",
 				"text":        *b.Text,
@@ -896,7 +921,7 @@ func convertAnthropicToResponses(raw json.RawMessage, externalModel string) (jso
 	if body.Stop == "tool_use" && toolCount == 0 {
 		return nil, nativeError(502)
 	}
-	if body.Stop == "refusal" && textCount == 0 {
+	if body.Stop == "refusal" && !hasNonEmptyText {
 		return nil, nativeError(502)
 	}
 	if len(output) == 0 {

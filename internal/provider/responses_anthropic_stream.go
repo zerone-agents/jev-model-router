@@ -86,32 +86,34 @@ type anthropicStreamBlock struct {
 }
 
 type anthropicToResponsesStream struct {
-	ctx           *schemas.BifrostContext
-	transport     *nativeTransportReader
-	record        func(int, string, []byte, string)
-	reader        interface{ ReadEvent() (string, []byte, error) }
+	ctx       *schemas.BifrostContext
+	transport *nativeTransportReader
+	record    func(int, string, []byte, string)
+	reader    interface {
+		ReadEvent() (string, []byte, error)
+	}
 	zip           *gzip.Reader
 	externalModel string
 	secret        string
 	release       func()
 	once          sync.Once
 
-	started     bool
-	stopped     bool
-	finished    bool
-	msgID       string
-	respID      string
-	createdAt   int64
-	seq         int
-	stopReason  string
-	usage       anthropicToResponsesUsage
-	hasUsage    bool
-	openIndex   int
-	blocks      []*anthropicStreamBlock
-	outputItems []any
-	seenToolIDs map[string]bool
-	toolCount   int
-	textCount   int
+	started         bool
+	stopped         bool
+	finished        bool
+	msgID           string
+	respID          string
+	createdAt       int64
+	seq             int
+	stopReason      string
+	usage           anthropicToResponsesUsage
+	hasUsage        bool
+	openIndex       int
+	blocks          []*anthropicStreamBlock
+	outputItems     []any
+	seenToolIDs     map[string]bool
+	toolCount       int
+	hasNonEmptyText bool
 
 	pending []ResponsesEvent
 }
@@ -171,8 +173,7 @@ func (s *anthropicToResponsesStream) baseResponse(status, incompleteReason strin
 }
 
 func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
-	duplicate := (typ == "message_start" || typ == "message_delta" || typ == "message_stop") && jsoncheck.RejectDuplicateKeys(raw) != nil
-	if duplicate {
+	if jsoncheck.RejectDuplicateKeys(raw) != nil {
 		return nativeError(502)
 	}
 	var event struct {
@@ -225,7 +226,7 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 		return nil
 
 	case "content_block_start":
-		if !s.started || s.stopped || s.openIndex != -1 || event.Index == nil || *event.Index != len(s.blocks) || event.Block == nil {
+		if !s.started || s.stopped || s.stopReason != "" || s.openIndex != -1 || event.Index == nil || *event.Index != len(s.blocks) || event.Block == nil {
 			return nativeError(502)
 		}
 		b := event.Block
@@ -235,7 +236,9 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 			if b.Text == nil {
 				return nativeError(502)
 			}
-			s.textCount++
+			if strings.TrimSpace(*b.Text) != "" {
+				s.hasNonEmptyText = true
+			}
 			itemID := fmt.Sprintf("msg_%s_%d", s.msgID, outIdx)
 			sb := &anthropicStreamBlock{
 				typ:         "text",
@@ -322,7 +325,7 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 		}
 
 	case "content_block_delta":
-		if !s.started || s.stopped || s.openIndex == -1 || event.Index == nil || *event.Index != s.openIndex {
+		if !s.started || s.stopped || s.stopReason != "" || s.openIndex == -1 || event.Index == nil || *event.Index != s.openIndex {
 			return nativeError(502)
 		}
 		sb := s.blocks[s.openIndex]
@@ -332,6 +335,9 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 				return nativeError(502)
 			}
 			if *event.Delta.Text != "" {
+				if strings.TrimSpace(*event.Delta.Text) != "" {
+					s.hasNonEmptyText = true
+				}
 				sb.textBuf.WriteString(*event.Delta.Text)
 				s.emit("response.output_text.delta", map[string]any{
 					"item_id":       sb.itemID,
@@ -458,6 +464,9 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 			if _, _, err := mapAnthropicStopReasonToResponses(*event.Delta.Stop); err != nil {
 				return err
 			}
+			if s.stopReason != "" && s.stopReason != *event.Delta.Stop {
+				return nativeError(502)
+			}
 			s.stopReason = *event.Delta.Stop
 		}
 		if len(event.Usage) > 0 && !isRawNull(event.Usage) {
@@ -475,7 +484,7 @@ func (s *anthropicToResponsesStream) accept(typ string, raw []byte) error {
 		if s.stopReason == "tool_use" && s.toolCount == 0 {
 			return nativeError(502)
 		}
-		if s.stopReason == "refusal" && s.textCount == 0 {
+		if s.stopReason == "refusal" && !s.hasNonEmptyText {
 			return nativeError(502)
 		}
 		if len(s.outputItems) == 0 {

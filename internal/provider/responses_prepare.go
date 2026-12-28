@@ -14,11 +14,11 @@ import (
 // Projection returns a fresh decision-only copy so planning and per-target
 // checks cannot mutate the outgoing native request body.
 type PreparedResponses struct {
-	body             json.RawMessage
-	model            string
-	stream           bool
-	hasTools         bool
-	hasImages        bool
+	body                  json.RawMessage
+	model                 string
+	stream                bool
+	hasTools              bool
+	hasImages             bool
 	hasStructuredOut      bool
 	autoEffortBlock       bool
 	outputReserve         int64
@@ -136,11 +136,11 @@ func PrepareResponses(body json.RawMessage) (*PreparedResponses, error) {
 	summary := responsesRequestSummary(rawInput)
 
 	return &PreparedResponses{
-		body:             append(json.RawMessage(nil), body...),
-		model:            model,
-		stream:           stream,
-		hasTools:         hasTools,
-		hasImages:        hasImages,
+		body:                  append(json.RawMessage(nil), body...),
+		model:                 model,
+		stream:                stream,
+		hasTools:              hasTools,
+		hasImages:             hasImages,
 		hasStructuredOut:      hasStructuredOut,
 		autoEffortBlock:       autoEffortBlock,
 		outputReserve:         outputReserve,
