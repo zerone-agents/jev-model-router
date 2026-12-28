@@ -252,7 +252,7 @@ func TestMessagesToResponsesStreamBoundaries(t *testing.T) {
 			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":1,\"delta\":\"second\"}\n\n",
 			"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"item_id\":\"m1\",\"content_index\":0,\"text\":\"first\"}\n\n",
 			"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"item_id\":\"m1\",\"content_index\":1,\"text\":\"second\"}\n\n",
-			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":4}}}\n\n",
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"first\"},{\"type\":\"output_text\",\"text\":\"second\"}]}],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":4}}}\n\n",
 		}, "")
 		events, err := runSSE(t, sse)
 		if err != nil {
@@ -429,7 +429,54 @@ func TestMessagesToResponsesStreamBoundaries(t *testing.T) {
 				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r19\"}}\n\n" +
 					"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r19\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" +
 					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"hi\"}\n\n" +
-					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r19\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":55,\"output_tokens\":2}}}\n\n",
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r19\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}],\"usage\":{\"input_tokens\":55,\"output_tokens\":2}}}\n\n",
+			},
+			{
+				"terminal text swaps item id",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r20\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r20\",\"status\":\"completed\",\"output\":[{\"id\":\"m2\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n",
+			},
+			{
+				"terminal omits emitted text block",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r21\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r21\",\"status\":\"completed\",\"output\":[]}}\n\n",
+			},
+			{
+				"content_part.done contradicts delta text",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r22\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.content_part.done\ndata: {\"type\":\"response.content_part.done\",\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"B\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r22\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n",
+			},
+			{
+				"message output_item.done contradicts delta text",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r23\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"B\"}]}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r23\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n",
+			},
+			{
+				"two distinct tools share output_index 0",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r24\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"c2\",\"name\":\"f2\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r24\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\",\"arguments\":\"{}\"},{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"c2\",\"name\":\"f2\",\"arguments\":\"{}\"}]}}\n\n",
+			},
+			{
+				"terminal reverses tool output_index order",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r25\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"c2\",\"name\":\"f2\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r25\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_2\",\"type\":\"function_call\",\"call_id\":\"c2\",\"name\":\"f2\",\"arguments\":\"{}\"},{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\",\"arguments\":\"{}\"}]}}\n\n",
+			},
+			{
+				"in_progress with failed status before completed",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r26\",\"status\":\"in_progress\"}}\n\n" +
+					"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r26\",\"status\":\"failed\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"ok\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r26\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n",
 			},
 		}
 		for _, tc := range cases {
@@ -452,7 +499,7 @@ func TestMessagesToResponsesStreamBoundaries(t *testing.T) {
 			"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rp1\"}}\n\n",
 			"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"rp1\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"input_tokens_details\":{\"cached_tokens\":0}}}}\n\n",
 			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"ok\"}\n\n",
-			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"rp1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":3}}}\n\n",
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"rp1\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":3}}}\n\n",
 		}, "")
 		events, err := runSSE(t, sse)
 		if err != nil {

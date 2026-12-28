@@ -58,16 +58,18 @@ func streamMessagesViaResponses(ctx *schemas.BifrostContext, client *bifrost.Bif
 		return nil, err
 	}
 	return &responsesToMessagesStream{
-		ctx:           ctx,
-		transport:     &nativeTransportReader{ctx: ctx, ch: raw, record: record},
-		record:        record,
-		externalModel: target.Model.ID,
-		secret:        upstreamSecret(ctx),
-		release:       release,
-		textBlocks:    map[respTextKey]*respToMsgTextBlock{},
-		toolBlocks:    map[string]*respToMsgToolBlock{},
-		seenCallIDs:   map[string]bool{},
-		openIdx:       -1,
+		ctx:              ctx,
+		transport:        &nativeTransportReader{ctx: ctx, ch: raw, record: record},
+		record:           record,
+		externalModel:    target.Model.ID,
+		secret:           upstreamSecret(ctx),
+		release:          release,
+		textBlocks:       map[respTextKey]*respToMsgTextBlock{},
+		toolBlocks:       map[string]*respToMsgToolBlock{},
+		seenCallIDs:      map[string]bool{},
+		outputIndexOwner: map[int]string{},
+		itemOutputIndex:  map[string]int{},
+		openIdx:          -1,
 	}, nil
 }
 
@@ -132,11 +134,13 @@ type responsesToMessagesStream struct {
 	openToolID    string
 	bufferedBytes int
 
-	textBlocks  map[respTextKey]*respToMsgTextBlock
-	toolBlocks  map[string]*respToMsgToolBlock
-	toolOrder   []string
-	blockOrder  []any // *respToMsgTextBlock or *respToMsgToolBlock
-	seenCallIDs map[string]bool
+	textBlocks       map[respTextKey]*respToMsgTextBlock
+	toolBlocks       map[string]*respToMsgToolBlock
+	toolOrder        []string
+	blockOrder       []any // *respToMsgTextBlock or *respToMsgToolBlock
+	seenCallIDs      map[string]bool
+	outputIndexOwner map[int]string
+	itemOutputIndex  map[string]int
 
 	queue []MessageEvent
 }
@@ -187,6 +191,41 @@ func (s *responsesToMessagesStream) lockResponseID(id string, required bool) err
 	return nil
 }
 
+func (s *responsesToMessagesStream) bindOutputIndex(itemID string, idx *int) error {
+	if idx == nil || itemID == "" {
+		return nil
+	}
+	if *idx < 0 {
+		return nativeError(502)
+	}
+	if owner, exists := s.outputIndexOwner[*idx]; exists && owner != itemID {
+		return nativeError(502)
+	}
+	if prev, exists := s.itemOutputIndex[itemID]; exists && prev != *idx {
+		return nativeError(502)
+	}
+	s.outputIndexOwner[*idx] = itemID
+	s.itemOutputIndex[itemID] = *idx
+	return nil
+}
+
+func (s *responsesToMessagesStream) reconcileTextBlock(tb *respToMsgTextBlock, fullText string) error {
+	cur := tb.textBuf.String()
+	if tb.stopped {
+		if fullText != cur {
+			return nativeError(502)
+		}
+		return nil
+	}
+	if fullText != cur {
+		if strings.HasPrefix(fullText, cur) {
+			return s.emitTextDelta(tb, fullText[len(cur):])
+		}
+		return nativeError(502)
+	}
+	return nil
+}
+
 func (s *responsesToMessagesStream) checkToolIdentity(tb *respToMsgToolBlock, callID, name string, outputIndex *int) error {
 	if callID != "" && callID != tb.callID {
 		return nativeError(502)
@@ -195,6 +234,9 @@ func (s *responsesToMessagesStream) checkToolIdentity(tb *respToMsgToolBlock, ca
 		return nativeError(502)
 	}
 	if outputIndex != nil {
+		if err := s.bindOutputIndex(tb.itemID, outputIndex); err != nil {
+			return err
+		}
 		if tb.outputIndex != nil && *outputIndex != *tb.outputIndex {
 			return nativeError(502)
 		}
@@ -491,16 +533,17 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		CallID       string `json:"call_id"`
 		Name         string `json:"name"`
 		Item         *struct {
-			ID          string `json:"id"`
-			Type        string `json:"type"`
-			CallID      string `json:"call_id"`
-			Name        string `json:"name"`
-			Arguments   string `json:"arguments"`
-			OutputIndex *int   `json:"output_index"`
+			ID          string            `json:"id"`
+			Type        string            `json:"type"`
+			CallID      string            `json:"call_id"`
+			Name        string            `json:"name"`
+			Arguments   string            `json:"arguments"`
+			OutputIndex *int              `json:"output_index"`
+			Content     []json.RawMessage `json:"content"`
 		} `json:"item"`
 		Part *struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type string  `json:"type"`
+			Text *string `json:"text"`
 		} `json:"part"`
 		Response *struct {
 			ID                string            `json:"id"`
@@ -528,6 +571,14 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		id := ""
 		if env.Response != nil {
 			id = env.Response.ID
+			if env.Response.Status != "" {
+				if eventType == "response.created" && env.Response.Status != "queued" && env.Response.Status != "in_progress" {
+					return nativeError(502)
+				}
+				if eventType == "response.in_progress" && env.Response.Status != "in_progress" {
+					return nativeError(502)
+				}
+			}
 		}
 		if err := s.lockResponseID(id, false); err != nil {
 			return err
@@ -554,7 +605,11 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		s.ensureMessageStart("")
 		switch env.Item.Type {
 		case "message":
-			return nil
+			outIdx := env.OutputIndex
+			if outIdx == nil {
+				outIdx = env.Item.OutputIndex
+			}
+			return s.bindOutputIndex(env.Item.ID, outIdx)
 		case "function_call":
 			itemID := strings.TrimSpace(env.Item.ID)
 			callID := strings.TrimSpace(env.Item.CallID)
@@ -572,6 +627,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			} else if env.Item.OutputIndex != nil {
 				v := *env.Item.OutputIndex
 				outIdx = &v
+			}
+			if err := s.bindOutputIndex(itemID, outIdx); err != nil {
+				return err
 			}
 			tb := &respToMsgToolBlock{
 				itemID:      itemID,
@@ -607,6 +665,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		s.ensureMessageStart("")
 		switch env.Part.Type {
 		case "output_text":
+			if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
+				return err
+			}
 			tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
 			if tb.stopped || tb.done {
 				return nativeError(502)
@@ -614,8 +675,8 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if s.openIdx == -1 {
 				s.openTextBlock(tb)
 			}
-			if env.Part.Text != "" {
-				return s.emitTextDelta(tb, env.Part.Text)
+			if env.Part.Text != nil && *env.Part.Text != "" {
+				return s.emitTextDelta(tb, *env.Part.Text)
 			}
 			return nil
 		case "refusal":
@@ -625,11 +686,17 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		}
 
 	case "response.output_text.delta":
+		if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
+			return err
+		}
 		s.ensureMessageStart("")
 		tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
 		return s.emitTextDelta(tb, env.Delta)
 
 	case "response.output_text.done":
+		if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
+			return err
+		}
 		s.ensureMessageStart("")
 		tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
 		if tb.stopped {
@@ -638,15 +705,8 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			}
 			return nil
 		}
-		cur := tb.textBuf.String()
-		if env.Text != "" && env.Text != cur {
-			if strings.HasPrefix(env.Text, cur) {
-				if err := s.emitTextDelta(tb, env.Text[len(cur):]); err != nil {
-					return err
-				}
-			} else {
-				return nativeError(502)
-			}
+		if err := s.reconcileTextBlock(tb, env.Text); err != nil {
+			return err
 		}
 		tb.done = true
 		if s.openIdx == tb.anthIndex && tb.started {
@@ -655,8 +715,24 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		return s.flushPending()
 
 	case "response.content_part.done":
-		if env.Part != nil && env.Part.Type == "refusal" {
-			return nativeError(502)
+		if err := s.bindOutputIndex(env.ItemID, env.OutputIndex); err != nil {
+			return err
+		}
+		if env.Part != nil {
+			if env.Part.Type != "output_text" {
+				return nativeError(502)
+			}
+			if env.Part.Text != nil {
+				tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
+				if err := s.reconcileTextBlock(tb, *env.Part.Text); err != nil {
+					return err
+				}
+				tb.done = true
+				if s.openIdx == tb.anthIndex && tb.started {
+					s.closeTextBlock(tb)
+				}
+				return s.flushPending()
+			}
 		}
 		return nil
 
@@ -696,7 +772,31 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		}
 		switch env.Item.Type {
 		case "message":
-			return nil
+			outIdx := env.OutputIndex
+			if outIdx == nil {
+				outIdx = env.Item.OutputIndex
+			}
+			if err := s.bindOutputIndex(env.Item.ID, outIdx); err != nil {
+				return err
+			}
+			for contentIdx, rc := range env.Item.Content {
+				var part struct {
+					Type string  `json:"type"`
+					Text *string `json:"text"`
+				}
+				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" || part.Text == nil {
+					return nativeError(502)
+				}
+				tb := s.getOrCreateTextBlock(env.Item.ID, contentIdx)
+				if err := s.reconcileTextBlock(tb, *part.Text); err != nil {
+					return err
+				}
+				tb.done = true
+				if s.openIdx == tb.anthIndex && tb.started {
+					s.closeTextBlock(tb)
+				}
+			}
+			return s.flushPending()
 		case "function_call":
 			tb := s.toolBlocks[env.Item.ID]
 			if tb == nil {
@@ -788,7 +888,8 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
 	seenTerminalTools := map[string]bool{}
 	seenTerminalMsgs := map[string]bool{}
-	for _, ri := range s.terminalOutput {
+	seenTerminalTexts := map[respTextKey]bool{}
+	for pos, ri := range s.terminalOutput {
 		var item struct {
 			ID          string            `json:"id"`
 			Type        string            `json:"type"`
@@ -800,6 +901,18 @@ func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
 		}
 		if json.Unmarshal(ri, &item) != nil {
 			return nativeError(502)
+		}
+		if item.OutputIndex != nil && *item.OutputIndex != pos {
+			return nativeError(502)
+		}
+		if item.ID != "" {
+			if prev, exists := s.itemOutputIndex[item.ID]; exists && prev != pos {
+				return nativeError(502)
+			}
+			p := pos
+			if err := s.bindOutputIndex(item.ID, &p); err != nil {
+				return err
+			}
 		}
 		switch item.Type {
 		case "message":
@@ -817,22 +930,11 @@ func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
 				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" || part.Text == nil {
 					return nativeError(502)
 				}
+				key := respTextKey{itemID: item.ID, contentIndex: contentIdx}
+				seenTerminalTexts[key] = true
 				tb := s.getOrCreateTextBlock(item.ID, contentIdx)
-				cur := tb.textBuf.String()
-				if tb.stopped {
-					if *part.Text != cur {
-						return nativeError(502)
-					}
-					continue
-				}
-				if *part.Text != cur {
-					if strings.HasPrefix(*part.Text, cur) {
-						if err := s.emitTextDelta(tb, (*part.Text)[len(cur):]); err != nil {
-							return err
-						}
-					} else {
-						return nativeError(502)
-					}
+				if err := s.reconcileTextBlock(tb, *part.Text); err != nil {
+					return err
 				}
 				tb.done = true
 			}
@@ -861,6 +963,13 @@ func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
 	// Bidirectional check: every previously added tool must appear in terminal output.
 	for _, itemID := range s.toolOrder {
 		if !seenTerminalTools[itemID] {
+			return nativeError(502)
+		}
+	}
+	// Reverse check: every previously emitted text block (item_id, content_index) must
+	// appear in terminal output (reject omitted text blocks and swapped item IDs).
+	for key := range s.textBlocks {
+		if !seenTerminalTexts[key] {
 			return nativeError(502)
 		}
 	}

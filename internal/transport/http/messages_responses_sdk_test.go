@@ -33,7 +33,7 @@ func TestMessagesToResponsesAnthropicSDK(t *testing.T) {
 					"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s2\"}}\n\n" +
 						"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m_s2\",\"content_index\":0,\"delta\":\"sdk-sse-replayed-ok\"}\n\n" +
 						"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"item_id\":\"m_s2\",\"content_index\":0,\"text\":\"sdk-sse-replayed-ok\"}\n\n" +
-						"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s2\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n",
+						"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s2\",\"status\":\"completed\",\"output\":[{\"id\":\"m_s2\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"sdk-sse-replayed-ok\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n",
 				))
 				return
 			}
@@ -45,7 +45,7 @@ func TestMessagesToResponsesAnthropicSDK(t *testing.T) {
 					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_s1\",\"type\":\"function_call\",\"call_id\":\"call_sse_1\",\"name\":\"weather\"}}\n\n" +
 					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_s1\",\"delta\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}\n\n" +
 					"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_s1\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}\n\n" +
-					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s1\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_s1\",\"type\":\"function_call\",\"call_id\":\"call_sse_1\",\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":6}}}\n\n",
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s1\",\"status\":\"completed\",\"output\":[{\"id\":\"m_s1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"sdk-sse-text\"}]},{\"id\":\"fc_s1\",\"type\":\"function_call\",\"call_id\":\"call_sse_1\",\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":6}}}\n\n",
 			))
 			return
 		}
