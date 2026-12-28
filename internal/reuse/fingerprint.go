@@ -199,6 +199,10 @@ func (t *Turn) IsResponses() bool {
 	return t != nil && t.responses
 }
 
+func (t *Turn) IsNativeMessages() bool {
+	return t != nil && t.native
+}
+
 func (t *Turn) SkipPublish(reason string) {
 	if t == nil {
 		return

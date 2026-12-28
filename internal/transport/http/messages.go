@@ -131,7 +131,12 @@ func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 			})
 			var usage usageCounter
 			usage.messages(result)
-			return inference.AttemptResult{Err: e, Committed: true, InputTokens: effective.VerifiedInput(usage.input)}
+			return inference.AttemptResult{
+				Err:              e,
+				Committed:        true,
+				InputTokens:      effective.VerifiedInput(usage.input),
+				SkipReusePublish: plan.Target.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses,
+			}
 		}
 		ctx, stop := context.WithCancelCause(attemptCtx)
 		defer stop(context.Canceled)
@@ -163,7 +168,12 @@ func (s *server) messages(w http.ResponseWriter, r *http.Request) {
 			metered.usage.messages(first.Data)
 		}
 		writeErr := writeMessagesStream(ctx, w, metered, first, id, s.limits.IdleTimeout)
-		return inference.AttemptResult{Err: writeErr, Committed: true, InputTokens: effective.VerifiedInput(metered.usage.input)}
+		return inference.AttemptResult{
+			Err:              writeErr,
+			Committed:        true,
+			InputTokens:      effective.VerifiedInput(metered.usage.input),
+			SkipReusePublish: plan.Target.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses,
+		}
 	})
 	if finalErr != nil && !started {
 		_ = writeWithinRequest(execution.Context(), w, s.limits.IdleTimeout, func() error { writeMessagesError(w, finalErr, id); return nil })

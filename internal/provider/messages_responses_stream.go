@@ -1,0 +1,899 @@
+package provider
+
+import (
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"sync"
+
+	bifrost "github.com/maximhq/bifrost/core"
+	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/zerone-agents/jev-model-router/internal/failurecapture"
+	"github.com/zerone-agents/jev-model-router/internal/jsoncheck"
+	"github.com/zerone-agents/jev-model-router/internal/routing"
+)
+
+const maxResponsesToMessagesInterleavedBytes = 4 << 20
+
+func completeMessagesViaResponses(ctx *schemas.BifrostContext, client *bifrost.Bifrost, target routing.Target, p *PreparedMessages) (json.RawMessage, error) {
+	body, err := buildResponsesBodyFromMessages(target, p)
+	if err != nil {
+		return nil, err
+	}
+	record := failurecapture.BeginNative(ctx, body)
+	out, failure := client.Passthrough(ctx, schemas.OpenAI, nativeResponsesTransportRequest(target.Provider.Endpoint(), target.Model.UpstreamName, body))
+	if ctx.Err() != nil || failure != nil {
+		return nil, anthropicUpstreamError(ctx, failure)
+	}
+	if out == nil {
+		return nil, nativeError(502)
+	}
+	failurecapture.RecordSDKHeaders(record, out.Headers)
+	record(out.StatusCode, "application/json", out.Body, "complete")
+	if out.StatusCode != 200 {
+		err := nativeReportedError(out.StatusCode, out.Body, upstreamSecret(ctx)).(*routing.UpstreamError)
+		addUpstreamRequestID(ctx, err.Details, out.Headers)
+		err.RetryAfter = retryAfterHeaders(out.Headers)
+		return nil, err
+	}
+	return convertResponsesToMessages(out.Body, target.Model.ID)
+}
+
+func streamMessagesViaResponses(ctx *schemas.BifrostContext, client *bifrost.Bifrost, target routing.Target, p *PreparedMessages, release func()) (MessageStream, error) {
+	body, err := buildResponsesBodyFromMessages(target, p)
+	if err != nil {
+		ctx.Cancel()
+		release()
+		return nil, err
+	}
+	record := failurecapture.BeginNative(ctx, body)
+	raw, failure := client.PassthroughStream(ctx, schemas.OpenAI, nativeResponsesTransportRequest(target.Provider.Endpoint(), target.Model.UpstreamName, body))
+	if failure != nil {
+		err := anthropicUpstreamError(ctx, failure)
+		ctx.Cancel()
+		release()
+		return nil, err
+	}
+	return &responsesToMessagesStream{
+		ctx:           ctx,
+		transport:     &nativeTransportReader{ctx: ctx, ch: raw, record: record},
+		record:        record,
+		externalModel: target.Model.ID,
+		secret:        upstreamSecret(ctx),
+		release:       release,
+		textBlocks:    map[respTextKey]*respToMsgTextBlock{},
+		toolBlocks:    map[string]*respToMsgToolBlock{},
+		seenCallIDs:   map[string]bool{},
+		openIdx:       -1,
+	}, nil
+}
+
+type respTextKey struct {
+	itemID       string
+	contentIndex int
+}
+
+type respToMsgTextBlock struct {
+	key        respTextKey
+	anthIndex  int
+	started    bool
+	stopped    bool
+	done       bool
+	textBuf    strings.Builder
+	pendingBuf strings.Builder
+}
+
+type respToMsgToolBlock struct {
+	itemID     string
+	callID     string
+	name       string
+	anthIndex  int
+	started    bool
+	stopped    bool
+	done       bool
+	argBuf     strings.Builder
+	pendingBuf strings.Builder
+	finalArgs  string
+}
+
+type responsesToMessagesStream struct {
+	ctx           *schemas.BifrostContext
+	transport     *nativeTransportReader
+	record        func(int, string, []byte, string)
+	scanner       *bufio.Scanner
+	zip           *gzip.Reader
+	externalModel string
+	secret        string
+	release       func()
+	once          sync.Once
+
+	started        bool
+	terminalSeen   bool
+	terminalStatus string
+	terminalReason string
+	terminalOutput []json.RawMessage
+	usage          responsesToMessagesUsage
+	hasUsage       bool
+	respID         string
+	frames         int
+	finished       bool
+
+	nextAnthIdx   int
+	openIdx       int // -1 if no Anthropic content block is currently open on wire
+	openIsText    bool
+	openTextKey   respTextKey
+	openToolID    string
+	bufferedBytes int
+
+	textBlocks  map[respTextKey]*respToMsgTextBlock
+	toolBlocks  map[string]*respToMsgToolBlock
+	toolOrder   []string
+	blockOrder  []any // *respToMsgTextBlock or *respToMsgToolBlock
+	seenCallIDs map[string]bool
+
+	queue []MessageEvent
+}
+
+func (s *responsesToMessagesStream) initScanner() error {
+	if s.scanner != nil {
+		return nil
+	}
+	buffered := bufio.NewReader(&nativeBoundedReader{reader: s.transport, remaining: nativeStreamLimit + 1})
+	prefix, err := buffered.Peek(2)
+	if err != nil {
+		return nativeReaderError(err)
+	}
+	var source io.Reader = buffered
+	if prefix[0] == 0x1f && prefix[1] == 0x8b {
+		z, err := gzip.NewReader(buffered)
+		if err != nil {
+			return nativeError(502)
+		}
+		s.zip = z
+		source = z
+	}
+	sc := bufio.NewScanner(&nativeBoundedReader{reader: failurecapture.ObserveNativeStream(source, s.record), remaining: nativeStreamLimit + 1})
+	sc.Buffer(make([]byte, 8192), nativeFrameLimit+1)
+	s.scanner = sc
+	return nil
+}
+
+func (s *responsesToMessagesStream) enqueue(typ string, payload map[string]any, terminal bool) {
+	b, _ := json.Marshal(payload)
+	s.queue = append(s.queue, MessageEvent{Type: typ, Data: b, Terminal: terminal})
+}
+
+func (s *responsesToMessagesStream) ensureMessageStart(id string) {
+	if s.started {
+		return
+	}
+	s.started = true
+	s.respID = id
+	if s.respID == "" {
+		s.respID = "msg_responses"
+	}
+	s.enqueue("message_start", map[string]any{
+		"type": "message_start",
+		"message": map[string]any{
+			"id":            s.respID,
+			"type":          "message",
+			"role":          "assistant",
+			"model":         s.externalModel,
+			"content":       []any{},
+			"stop_reason":   nil,
+			"stop_sequence": nil,
+			"usage":         map[string]any{},
+		},
+	}, false)
+}
+
+func (s *responsesToMessagesStream) addBuffered(n int) error {
+	s.bufferedBytes += n
+	if s.bufferedBytes > maxResponsesToMessagesInterleavedBytes {
+		return nativeError(502)
+	}
+	return nil
+}
+
+func (s *responsesToMessagesStream) openTextBlock(tb *respToMsgTextBlock) {
+	if tb.started || s.openIdx != -1 {
+		return
+	}
+	tb.anthIndex = s.nextAnthIdx
+	s.nextAnthIdx++
+	tb.started = true
+	s.openIdx = tb.anthIndex
+	s.openIsText = true
+	s.openTextKey = tb.key
+	s.enqueue("content_block_start", map[string]any{
+		"type":          "content_block_start",
+		"index":         tb.anthIndex,
+		"content_block": map[string]any{"type": "text", "text": ""},
+	}, false)
+	if tb.pendingBuf.Len() > 0 {
+		chunk := tb.pendingBuf.String()
+		s.bufferedBytes -= len(chunk)
+		tb.pendingBuf.Reset()
+		s.enqueue("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": tb.anthIndex,
+			"delta": map[string]any{"type": "text_delta", "text": chunk},
+		}, false)
+	}
+}
+
+func (s *responsesToMessagesStream) closeTextBlock(tb *respToMsgTextBlock) {
+	if tb.stopped || !tb.started {
+		return
+	}
+	tb.stopped = true
+	s.enqueue("content_block_stop", map[string]any{
+		"type":  "content_block_stop",
+		"index": tb.anthIndex,
+	}, false)
+	if s.openIdx == tb.anthIndex {
+		s.openIdx = -1
+	}
+}
+
+func (s *responsesToMessagesStream) openToolBlock(tb *respToMsgToolBlock) {
+	if tb.started || s.openIdx != -1 {
+		return
+	}
+	tb.anthIndex = s.nextAnthIdx
+	s.nextAnthIdx++
+	tb.started = true
+	s.openIdx = tb.anthIndex
+	s.openIsText = false
+	s.openToolID = tb.itemID
+	s.enqueue("content_block_start", map[string]any{
+		"type":          "content_block_start",
+		"index":         tb.anthIndex,
+		"content_block": map[string]any{"type": "tool_use", "id": tb.callID, "name": tb.name, "input": map[string]any{}},
+	}, false)
+	if tb.pendingBuf.Len() > 0 {
+		chunk := tb.pendingBuf.String()
+		s.bufferedBytes -= len(chunk)
+		tb.pendingBuf.Reset()
+		s.enqueue("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": tb.anthIndex,
+			"delta": map[string]any{"type": "input_json_delta", "partial_json": chunk},
+		}, false)
+	}
+}
+
+func (s *responsesToMessagesStream) closeToolBlock(tb *respToMsgToolBlock) error {
+	if tb.stopped || !tb.started {
+		return nil
+	}
+	// Validate accumulated tool JSON strictly before emitting stop.
+	rawArgs := tb.argBuf.String()
+	compact, err := parseStrictJSONObjectRaw([]byte(rawArgs), "function_call.arguments")
+	if err != nil {
+		return nativeError(502)
+	}
+	tb.finalArgs = string(compact)
+	tb.stopped = true
+	s.enqueue("content_block_stop", map[string]any{
+		"type":  "content_block_stop",
+		"index": tb.anthIndex,
+	}, false)
+	if s.openIdx == tb.anthIndex {
+		s.openIdx = -1
+	}
+	return nil
+}
+
+func (s *responsesToMessagesStream) emitTextDelta(tb *respToMsgTextBlock, delta string) error {
+	if tb.stopped || tb.done {
+		return nativeError(502)
+	}
+	tb.textBuf.WriteString(delta)
+	if delta == "" {
+		return nil
+	}
+	if !tb.started {
+		if err := s.addBuffered(len(delta)); err != nil {
+			return err
+		}
+		tb.pendingBuf.WriteString(delta)
+		if s.openIdx == -1 {
+			s.openTextBlock(tb)
+		}
+		return nil
+	}
+	if s.openIdx == tb.anthIndex {
+		s.enqueue("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": tb.anthIndex,
+			"delta": map[string]any{"type": "text_delta", "text": delta},
+		}, false)
+		return nil
+	}
+	return nativeError(502)
+}
+
+func (s *responsesToMessagesStream) emitToolDelta(tb *respToMsgToolBlock, delta string) error {
+	if tb.stopped || tb.done {
+		return nativeError(502)
+	}
+	tb.argBuf.WriteString(delta)
+	if delta == "" {
+		return nil
+	}
+	if !tb.started {
+		if err := s.addBuffered(len(delta)); err != nil {
+			return err
+		}
+		tb.pendingBuf.WriteString(delta)
+		if s.openIdx == -1 {
+			s.openToolBlock(tb)
+		}
+		return nil
+	}
+	if s.openIdx == tb.anthIndex {
+		s.enqueue("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": tb.anthIndex,
+			"delta": map[string]any{"type": "input_json_delta", "partial_json": delta},
+		}, false)
+		return nil
+	}
+	return nativeError(502)
+}
+
+// reconcileToolArgs enforces that missing suffixes may only be emitted before
+// content_block_stop. After done/stop, any extension or mismatch fails with 502.
+func (s *responsesToMessagesStream) reconcileToolArgs(tb *respToMsgToolBlock, fullArgs string) error {
+	compactFull, err := parseStrictJSONObjectRaw([]byte(fullArgs), "function_call.arguments")
+	if err != nil {
+		return nativeError(502)
+	}
+	canonFull := string(compactFull)
+	if tb.stopped {
+		if canonFull != tb.finalArgs {
+			return nativeError(502)
+		}
+		return nil
+	}
+	cur := tb.argBuf.String()
+	if cur == "" {
+		return s.emitToolDelta(tb, fullArgs)
+	}
+	if cur == fullArgs || cur == canonFull {
+		return nil
+	}
+	if strings.HasPrefix(fullArgs, cur) {
+		return s.emitToolDelta(tb, fullArgs[len(cur):])
+	}
+	if strings.HasPrefix(canonFull, cur) {
+		return s.emitToolDelta(tb, canonFull[len(cur):])
+	}
+	return nativeError(502)
+}
+
+func (s *responsesToMessagesStream) flushPending() error {
+	if s.openIdx != -1 {
+		return nil
+	}
+	for _, entry := range s.blockOrder {
+		switch b := entry.(type) {
+		case *respToMsgTextBlock:
+			if b.stopped {
+				continue
+			}
+			if !b.started && (b.pendingBuf.Len() > 0 || b.done) {
+				s.openTextBlock(b)
+			}
+			if b.started && b.done {
+				s.closeTextBlock(b)
+				continue
+			}
+			if b.started {
+				return nil
+			}
+		case *respToMsgToolBlock:
+			if b.stopped {
+				continue
+			}
+			if !b.started {
+				s.openToolBlock(b)
+			}
+			if b.started && b.done {
+				if err := s.closeToolBlock(b); err != nil {
+					return err
+				}
+				continue
+			}
+			if b.started {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+func (s *responsesToMessagesStream) getOrCreateTextBlock(itemID string, contentIndex int) *respToMsgTextBlock {
+	key := respTextKey{itemID: itemID, contentIndex: contentIndex}
+	if tb := s.textBlocks[key]; tb != nil {
+		return tb
+	}
+	tb := &respToMsgTextBlock{key: key}
+	s.textBlocks[key] = tb
+	s.blockOrder = append(s.blockOrder, tb)
+	return tb
+}
+
+func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) error {
+	if s.terminalSeen {
+		return nativeError(502)
+	}
+	if jsoncheck.RejectDuplicateKeys(raw) != nil {
+		return nativeError(502)
+	}
+	var env struct {
+		Type         string `json:"type"`
+		ItemID       string `json:"item_id"`
+		ContentIndex int    `json:"content_index"`
+		Delta        string `json:"delta"`
+		Text         string `json:"text"`
+		Arguments    string `json:"arguments"`
+		CallID       string `json:"call_id"`
+		Name         string `json:"name"`
+		Item         *struct {
+			ID        string `json:"id"`
+			Type      string `json:"type"`
+			CallID    string `json:"call_id"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"item"`
+		Part *struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"part"`
+		Response *struct {
+			ID                string            `json:"id"`
+			Status            string            `json:"status"`
+			Output            []json.RawMessage `json:"output"`
+			Usage             json.RawMessage   `json:"usage"`
+			Error             json.RawMessage   `json:"error"`
+			IncompleteDetails *struct {
+				Reason string `json:"reason"`
+			} `json:"incomplete_details"`
+		} `json:"response"`
+		Usage json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return nativeError(502)
+	}
+	if eventType == "" {
+		eventType = env.Type
+	} else if env.Type != "" && env.Type != eventType {
+		return nativeError(502)
+	}
+
+	switch eventType {
+	case "response.created", "response.in_progress":
+		id := ""
+		if env.Response != nil {
+			id = env.Response.ID
+		}
+		s.ensureMessageStart(id)
+		return nil
+
+	case "response.output_item.added":
+		if env.Item == nil {
+			return nativeError(502)
+		}
+		s.ensureMessageStart("")
+		switch env.Item.Type {
+		case "message":
+			return nil
+		case "function_call":
+			itemID := strings.TrimSpace(env.Item.ID)
+			callID := strings.TrimSpace(env.Item.CallID)
+			name := strings.TrimSpace(env.Item.Name)
+			if itemID == "" || callID == "" || name == "" {
+				return nativeError(502)
+			}
+			if s.toolBlocks[itemID] != nil || s.seenCallIDs[callID] {
+				return nativeError(502)
+			}
+			tb := &respToMsgToolBlock{
+				itemID: itemID,
+				callID: callID,
+				name:   name,
+			}
+			s.toolBlocks[itemID] = tb
+			s.toolOrder = append(s.toolOrder, itemID)
+			s.blockOrder = append(s.blockOrder, tb)
+			s.seenCallIDs[callID] = true
+			if s.openIdx == -1 {
+				s.openToolBlock(tb)
+			}
+			return nil
+		default:
+			// Reject reasoning, built-in tools, unknown output items.
+			return nativeError(502)
+		}
+
+	case "response.content_part.added":
+		if env.Part == nil {
+			return nativeError(502)
+		}
+		s.ensureMessageStart("")
+		switch env.Part.Type {
+		case "output_text":
+			tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
+			if tb.stopped || tb.done {
+				return nativeError(502)
+			}
+			if s.openIdx == -1 {
+				s.openTextBlock(tb)
+			}
+			if env.Part.Text != "" {
+				return s.emitTextDelta(tb, env.Part.Text)
+			}
+			return nil
+		case "refusal":
+			return nativeError(502)
+		default:
+			return nativeError(502)
+		}
+
+	case "response.output_text.delta":
+		s.ensureMessageStart("")
+		tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
+		return s.emitTextDelta(tb, env.Delta)
+
+	case "response.output_text.done":
+		s.ensureMessageStart("")
+		tb := s.getOrCreateTextBlock(env.ItemID, env.ContentIndex)
+		if tb.stopped {
+			if env.Text != "" && env.Text != tb.textBuf.String() {
+				return nativeError(502)
+			}
+			return nil
+		}
+		cur := tb.textBuf.String()
+		if env.Text != "" && env.Text != cur {
+			if strings.HasPrefix(env.Text, cur) {
+				if err := s.emitTextDelta(tb, env.Text[len(cur):]); err != nil {
+					return err
+				}
+			} else {
+				return nativeError(502)
+			}
+		}
+		tb.done = true
+		if s.openIdx == tb.anthIndex && tb.started {
+			s.closeTextBlock(tb)
+		}
+		return s.flushPending()
+
+	case "response.content_part.done":
+		if env.Part != nil && env.Part.Type == "refusal" {
+			return nativeError(502)
+		}
+		return nil
+
+	case "response.function_call_arguments.delta":
+		tb := s.toolBlocks[env.ItemID]
+		if tb == nil {
+			// Tool delta without prior output_item.added is forbidden.
+			return nativeError(502)
+		}
+		return s.emitToolDelta(tb, env.Delta)
+
+	case "response.function_call_arguments.done":
+		tb := s.toolBlocks[env.ItemID]
+		if tb == nil {
+			return nativeError(502)
+		}
+		if env.CallID != "" && env.CallID != tb.callID {
+			return nativeError(502)
+		}
+		if env.Name != "" && env.Name != tb.name {
+			return nativeError(502)
+		}
+		if err := s.reconcileToolArgs(tb, env.Arguments); err != nil {
+			return err
+		}
+		tb.done = true
+		if s.openIdx == tb.anthIndex && tb.started {
+			if err := s.closeToolBlock(tb); err != nil {
+				return err
+			}
+		}
+		return s.flushPending()
+
+	case "response.output_item.done":
+		if env.Item == nil {
+			return nativeError(502)
+		}
+		switch env.Item.Type {
+		case "message":
+			return nil
+		case "function_call":
+			tb := s.toolBlocks[env.Item.ID]
+			if tb == nil {
+				// Tool completed without prior output_item.added is forbidden.
+				return nativeError(502)
+			}
+			if env.Item.CallID != "" && env.Item.CallID != tb.callID {
+				return nativeError(502)
+			}
+			if env.Item.Name != "" && env.Item.Name != tb.name {
+				return nativeError(502)
+			}
+			if err := s.reconcileToolArgs(tb, env.Item.Arguments); err != nil {
+				return err
+			}
+			tb.done = true
+			if s.openIdx == tb.anthIndex && tb.started {
+				if err := s.closeToolBlock(tb); err != nil {
+					return err
+				}
+			}
+			return s.flushPending()
+		default:
+			return nativeError(502)
+		}
+
+	case "response.completed", "response.incomplete":
+		if env.Response == nil {
+			return nativeError(502)
+		}
+		s.ensureMessageStart(env.Response.ID)
+		if len(env.Response.Error) > 0 && !isRawNull(env.Response.Error) {
+			return nativeError(502)
+		}
+		s.terminalStatus = env.Response.Status
+		if env.Response.IncompleteDetails != nil {
+			s.terminalReason = env.Response.IncompleteDetails.Reason
+		}
+		s.terminalOutput = env.Response.Output
+		if len(env.Usage) > 0 && !isRawNull(env.Usage) {
+			s.hasUsage = true
+			if err := s.usage.apply(env.Usage); err != nil {
+				return err
+			}
+		}
+		if len(env.Response.Usage) > 0 && !isRawNull(env.Response.Usage) {
+			s.hasUsage = true
+			if err := s.usage.apply(env.Response.Usage); err != nil {
+				return err
+			}
+		}
+		// Reconcile terminal output BEFORE emitting content_block_stop so missing
+		// suffixes for already-added tools can still be emitted legally.
+		if err := s.reconcileTerminalOutput(); err != nil {
+			return err
+		}
+		s.terminalSeen = true
+		return nil
+
+	case "response.failed", "error":
+		return responsesReportedError(raw, s.secret)
+
+	case "response.refusal.delta", "response.refusal.done",
+		"response.reasoning_text.delta", "response.reasoning_text.done",
+		"response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
+		return nativeError(502)
+
+	case "keepalive":
+		return nil
+
+	default:
+		return nativeError(502)
+	}
+}
+
+func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
+	for _, ri := range s.terminalOutput {
+		var item struct {
+			ID        string            `json:"id"`
+			Type      string            `json:"type"`
+			CallID    string            `json:"call_id"`
+			Name      string            `json:"name"`
+			Arguments *string           `json:"arguments"`
+			Content   []json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(ri, &item) != nil {
+			return nativeError(502)
+		}
+		switch item.Type {
+		case "message":
+			for _, rc := range item.Content {
+				var part struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" {
+					return nativeError(502)
+				}
+			}
+		case "function_call":
+			// CRITICAL: Only previously output_item.added tools may be reconciled.
+			// A new tool appearing for the first time at terminal MUST fail.
+			tb := s.toolBlocks[item.ID]
+			if tb == nil {
+				return nativeError(502)
+			}
+			if item.CallID != tb.callID || item.Name != tb.name || item.Arguments == nil {
+				return nativeError(502)
+			}
+			if err := s.reconcileToolArgs(tb, *item.Arguments); err != nil {
+				return err
+			}
+			tb.done = true
+		default:
+			return nativeError(502)
+		}
+	}
+
+	// Mark remaining open blocks done and flush in legal start->delta*->stop order.
+	for _, entry := range s.blockOrder {
+		switch b := entry.(type) {
+		case *respToMsgTextBlock:
+			b.done = true
+		case *respToMsgToolBlock:
+			b.done = true
+		}
+	}
+	if s.openIdx != -1 {
+		if s.openIsText {
+			tb := s.textBlocks[s.openTextKey]
+			if tb != nil {
+				s.closeTextBlock(tb)
+			}
+		} else {
+			tb := s.toolBlocks[s.openToolID]
+			if tb != nil {
+				if err := s.closeToolBlock(tb); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return s.flushPending()
+}
+
+func (s *responsesToMessagesStream) finalizeTerminal() error {
+	stopReason, err := mapResponsesStatusToAnthropicStop(s.terminalStatus, s.terminalReason, len(s.toolBlocks))
+	if err != nil {
+		return err
+	}
+	usage := map[string]any{"output_tokens": int64(0)}
+	if s.hasUsage {
+		built, err := s.usage.build()
+		if err != nil {
+			return err
+		}
+		usage = built
+	}
+	s.enqueue("message_delta", map[string]any{
+		"type":  "message_delta",
+		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
+		"usage": usage,
+	}, false)
+	s.enqueue("message_stop", map[string]any{"type": "message_stop"}, true)
+	return nil
+}
+
+func (s *responsesToMessagesStream) Next(ctx context.Context) (MessageEvent, error) {
+	for {
+		if len(s.queue) > 0 {
+			e := s.queue[0]
+			s.queue = s.queue[1:]
+			return e, nil
+		}
+		if s.finished {
+			return MessageEvent{}, io.EOF
+		}
+		if ctx.Err() != nil {
+			return MessageEvent{}, anthropicUpstreamError(s.ctx, nil)
+		}
+		if err := s.initScanner(); err != nil {
+			return MessageEvent{}, err
+		}
+		eventType := ""
+		var data strings.Builder
+		present := false
+		size := 0
+		gotEvent := false
+		for s.scanner.Scan() {
+			line := s.scanner.Text()
+			size += len(line) + 1
+			if size > nativeFrameLimit {
+				return MessageEvent{}, nativeError(502)
+			}
+			if line == "" {
+				if !present {
+					size = 0
+					continue
+				}
+				gotEvent = true
+				s.frames++
+				if s.frames > maxMessagesStreamFrames {
+					return MessageEvent{}, nativeError(502)
+				}
+				raw := []byte(data.String())
+				if len(raw) == 0 || !json.Valid(raw) {
+					return MessageEvent{}, nativeError(502)
+				}
+				if err := s.processEvent(eventType, raw); err != nil {
+					return MessageEvent{}, err
+				}
+				if s.terminalSeen {
+					// Drain to verify clean EOF (no trailing frames after terminal).
+					for s.scanner.Scan() {
+						tail := s.scanner.Text()
+						if tail != "" && !strings.HasPrefix(tail, ":") {
+							return MessageEvent{}, nativeError(502)
+						}
+					}
+					if s.scanner.Err() != nil {
+						return MessageEvent{}, nativeReaderError(s.scanner.Err())
+					}
+					if err := s.finalizeTerminal(); err != nil {
+						return MessageEvent{}, err
+					}
+					s.finished = true
+				}
+				break
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			field, value, ok := strings.Cut(line, ":")
+			if !ok {
+				return MessageEvent{}, nativeError(502)
+			}
+			value = strings.TrimPrefix(value, " ")
+			switch field {
+			case "event":
+				if eventType != "" {
+					return MessageEvent{}, nativeError(502)
+				}
+				eventType = value
+				present = true
+			case "data":
+				if data.Len() > 0 {
+					data.WriteByte('\n')
+				}
+				data.WriteString(value)
+				present = true
+			case "id", "retry":
+				present = true
+			default:
+				return MessageEvent{}, nativeError(502)
+			}
+		}
+		if s.scanner.Err() != nil {
+			return MessageEvent{}, nativeReaderError(s.scanner.Err())
+		}
+		if !gotEvent && !s.terminalSeen {
+			return MessageEvent{}, nativeError(502)
+		}
+	}
+}
+
+func (s *responsesToMessagesStream) Close() error {
+	s.once.Do(func() {
+		if s.zip != nil {
+			_ = s.zip.Close()
+		}
+		if s.record != nil {
+			s.record(0, "", nil, "closed")
+		}
+		s.ctx.Cancel()
+		if s.release != nil {
+			s.release()
+		}
+	})
+	return nil
+}

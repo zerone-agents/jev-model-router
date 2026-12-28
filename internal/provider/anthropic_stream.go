@@ -64,8 +64,11 @@ func (g *bifrostGenerator) streamMessages(ctx context.Context, t routing.Target,
 	bc := schemas.NewBifrostContext(ctx, time.Time{})
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
-	if t.Provider.EffectiveProtocol() == routing.ProtocolAnthropic {
+	switch t.Provider.EffectiveProtocol() {
+	case routing.ProtocolAnthropic:
 		return streamNativeMessages(bc, client, t, p, release)
+	case routing.ProtocolOpenAIResponses:
+		return streamMessagesViaResponses(bc, client, t, p, release)
 	}
 	chat, err := p.chatRequest()
 	if err != nil {
