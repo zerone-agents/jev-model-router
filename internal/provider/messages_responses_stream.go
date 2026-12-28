@@ -293,37 +293,41 @@ func (s *responsesToMessagesStream) canOpenBlock(itemID string, isText bool, con
 	if s.openIdx != -1 {
 		return false
 	}
-	if myOut, hasMyOut := s.itemOutputIndex[itemID]; hasMyOut {
-		// Wait for all lower output_index items to finish and close.
-		for _, entry := range s.blockOrder {
-			switch other := entry.(type) {
-			case *respToMsgTextBlock:
-				if other.stopped {
-					continue
-				}
-				if otherOut, ok := s.itemOutputIndex[other.key.itemID]; ok && otherOut < myOut {
-					return false
-				}
-			case *respToMsgToolBlock:
-				if other.stopped {
-					continue
-				}
-				if otherOut, ok := s.itemOutputIndex[other.itemID]; ok && otherOut < myOut {
-					return false
-				}
+	myOut, hasMyOut := s.itemOutputIndex[itemID]
+	if !hasMyOut {
+		// Until output_index is bound by an event or terminal output array position,
+		// buffer the block so it can never jump ahead of a lower-index item.
+		return false
+	}
+	// Wait for all lower output_index items to finish and close.
+	for _, entry := range s.blockOrder {
+		switch other := entry.(type) {
+		case *respToMsgTextBlock:
+			if other.stopped {
+				continue
+			}
+			if otherOut, ok := s.itemOutputIndex[other.key.itemID]; ok && otherOut < myOut {
+				return false
+			}
+		case *respToMsgToolBlock:
+			if other.stopped {
+				continue
+			}
+			if otherOut, ok := s.itemOutputIndex[other.itemID]; ok && otherOut < myOut {
+				return false
 			}
 		}
-		if !s.terminalSeen {
-			for idx := 0; idx < myOut; idx++ {
-				owner, exists := s.outputIndexOwner[idx]
-				if !exists {
-					return false
-				}
-				// A lower message item may still emit additional content blocks until
-				// its output_item.done or terminal reconciliation completes.
-				if s.msgItemIDs[owner] && !s.doneMsgItems[owner] {
-					return false
-				}
+	}
+	if !s.terminalSeen {
+		for idx := 0; idx < myOut; idx++ {
+			owner, exists := s.outputIndexOwner[idx]
+			if !exists {
+				return false
+			}
+			// A lower message item may still emit additional content blocks until
+			// its output_item.done or terminal reconciliation completes.
+			if s.msgItemIDs[owner] && !s.doneMsgItems[owner] {
+				return false
 			}
 		}
 	}
