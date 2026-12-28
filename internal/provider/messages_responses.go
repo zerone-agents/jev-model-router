@@ -560,18 +560,79 @@ func convertMessagesToolChoiceToResponses(raw json.RawMessage) (any, bool, error
 }
 
 type responsesToMessagesUsage struct {
-	inputTokens  int64
-	hasInput     bool
-	cachedTokens int64
-	hasCached    bool
-	outputTokens int64
-	hasOutput    bool
-	invalid      bool
+	inputTokens      int64
+	hasInput         bool
+	cachedTokens     int64
+	hasCached        bool
+	outputTokens     int64
+	hasOutput        bool
+	startPlaceholder bool
+	invalid          bool
+}
+
+func isZeroResponsesStartUsage(rawFields map[string]json.RawMessage) bool {
+	if rawFields == nil {
+		return false
+	}
+	rawIn, okIn := rawFields["input_tokens"]
+	rawOut, okOut := rawFields["output_tokens"]
+	if !okIn || !okOut || !isJSONZeroInt(rawIn) || !isJSONZeroInt(rawOut) {
+		return false
+	}
+	for k, v := range rawFields {
+		switch k {
+		case "input_tokens", "output_tokens", "total_tokens":
+			if !isJSONZeroInt(v) {
+				return false
+			}
+		case "input_tokens_details":
+			if isRawNull(v) {
+				return false
+			}
+			var df map[string]json.RawMessage
+			if json.Unmarshal(v, &df) != nil || df == nil {
+				return false
+			}
+			for dk, dv := range df {
+				if dk != "cached_tokens" || !isJSONZeroInt(dv) {
+					return false
+				}
+			}
+		case "output_tokens_details":
+			if isRawNull(v) {
+				return false
+			}
+			var df map[string]json.RawMessage
+			if json.Unmarshal(v, &df) != nil || df == nil {
+				return false
+			}
+			for _, dv := range df {
+				if !isJSONZeroInt(dv) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (u *responsesToMessagesUsage) apply(raw json.RawMessage) error {
-	if len(raw) == 0 || isRawNull(raw) {
+	return u.applyWithMode(raw, false)
+}
+
+func (u *responsesToMessagesUsage) applyStart(raw json.RawMessage) error {
+	return u.applyWithMode(raw, true)
+}
+
+func (u *responsesToMessagesUsage) applyWithMode(raw json.RawMessage, isStart bool) error {
+	if len(raw) == 0 {
 		return nil
+	}
+	if isRawNull(raw) {
+		u.invalid = true
+		return nativeError(502)
 	}
 	if err := jsoncheck.RejectDuplicateKeys(raw); err != nil {
 		u.invalid = true
@@ -582,8 +643,19 @@ func (u *responsesToMessagesUsage) apply(raw json.RawMessage) error {
 		u.invalid = true
 		return nativeError(502)
 	}
-	for _, k := range []string{"input_tokens", "output_tokens"} {
+	for _, k := range []string{"input_tokens", "output_tokens", "input_tokens_details"} {
 		if v, ok := rawFields[k]; ok && isRawNull(v) {
+			u.invalid = true
+			return nativeError(502)
+		}
+	}
+	if rawDetails, ok := rawFields["input_tokens_details"]; ok {
+		var dFields map[string]json.RawMessage
+		if json.Unmarshal(rawDetails, &dFields) != nil || dFields == nil {
+			u.invalid = true
+			return nativeError(502)
+		}
+		if v, ok := dFields["cached_tokens"]; ok && isRawNull(v) {
 			u.invalid = true
 			return nativeError(502)
 		}
@@ -595,20 +667,20 @@ func (u *responsesToMessagesUsage) apply(raw json.RawMessage) error {
 			CachedTokens *int64 `json:"cached_tokens"`
 		} `json:"input_tokens_details"`
 	}
-	if rawDetails, ok := rawFields["input_tokens_details"]; ok && !isRawNull(rawDetails) {
-		var dFields map[string]json.RawMessage
-		if json.Unmarshal(rawDetails, &dFields) != nil || dFields == nil {
-			u.invalid = true
-			return nativeError(502)
-		}
-		if v, ok := dFields["cached_tokens"]; ok && isRawNull(v) {
-			u.invalid = true
-			return nativeError(502)
-		}
-	}
 	if json.Unmarshal(raw, &parsed) != nil {
 		u.invalid = true
 		return nativeError(502)
+	}
+	if isStart {
+		u.startPlaceholder = isZeroResponsesStartUsage(rawFields)
+	} else if u.startPlaceholder && (parsed.InputTokens != nil || (parsed.Details != nil && parsed.Details.CachedTokens != nil)) {
+		if parsed.InputTokens != nil {
+			u.hasInput = false
+		}
+		if parsed.Details != nil && parsed.Details.CachedTokens != nil {
+			u.hasCached = false
+		}
+		u.startPlaceholder = false
 	}
 	if parsed.InputTokens != nil {
 		if *parsed.InputTokens < 0 || (u.hasInput && *parsed.InputTokens != u.inputTokens) {
@@ -627,7 +699,7 @@ func (u *responsesToMessagesUsage) apply(raw json.RawMessage) error {
 		u.hasCached = true
 	}
 	if parsed.OutputTokens != nil {
-		if *parsed.OutputTokens < 0 || (u.hasOutput && *parsed.OutputTokens != u.outputTokens) {
+		if *parsed.OutputTokens < 0 || (u.hasOutput && *parsed.OutputTokens < u.outputTokens) {
 			u.invalid = true
 			return nativeError(502)
 		}
@@ -794,7 +866,7 @@ func convertResponsesToMessages(raw json.RawMessage, externalModel string) (json
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
 	}
-	if len(env.Usage) > 0 && !isRawNull(env.Usage) {
+	if len(env.Usage) > 0 {
 		var u responsesToMessagesUsage
 		if err := u.apply(env.Usage); err != nil {
 			return nil, err

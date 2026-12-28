@@ -73,7 +73,7 @@ func TestMessagesToResponsesRequestValidationAndDefaults(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit strict true is never downgraded to false", func(t *testing.T) {
+	t.Run("explicit strict true is never downgraded to false (defense-in-depth behind HTTP schema)", func(t *testing.T) {
 		raw := `{
 			"model":"m-resp",
 			"max_tokens":64,
@@ -195,6 +195,8 @@ func TestMessagesToResponsesResponseConversionAndUsage(t *testing.T) {
 			`{"id":"r3","object":"response","status":"completed","output":[{"id":"rs2","type":"reasoning","summary":[{"type":"summary_text","text":"s"}]}]}`,
 			`{"id":"r4","object":"response","status":"completed","output":[{"id":"m1","type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":20},"output_tokens":1}}`,
 			`{"id":"r5","object":"response","status":"completed","output":[{"id":"m1","type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":null,"output_tokens":1}}`,
+			`{"id":"r5b","object":"response","status":"completed","output":[{"id":"m1","type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":null}`,
+			`{"id":"r5c","object":"response","status":"completed","output":[{"id":"m1","type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":10,"input_tokens_details":null,"output_tokens":1}}`,
 			`{"id":"r6","object":"response","status":"completed","output":[{"id":"m1","type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":10,"input_tokens":11,"output_tokens":1}}`,
 			`{"id":"r7","object":"response","status":"failed","error":{"message":"boom"},"output":[]}`,
 		}
@@ -364,6 +366,71 @@ func TestMessagesToResponsesStreamBoundaries(t *testing.T) {
 				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r9\"}}\n\n" +
 					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"hi\"}\n\n",
 			},
+			{
+				"completed omits previously added tool",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r10\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}\n\n" +
+					"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"arguments\":\"{}\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r10\",\"status\":\"completed\",\"output\":[]}}\n\n",
+			},
+			{
+				"completed duplicates previously added tool",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r11\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}\n\n" +
+					"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"arguments\":\"{}\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r11\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{}\"},{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{}\"}]}}\n\n",
+			},
+			{
+				"incomplete omits previously added tool",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r12\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}\n\n" +
+					"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"arguments\":\"{}\"}\n\n" +
+					"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r12\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[]}}\n\n",
+			},
+			{
+				"incomplete duplicates previously added tool",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r13\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}\n\n" +
+					"event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"arguments\":\"{}\"}\n\n" +
+					"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r13\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{}\"},{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{}\"}]}}\n\n",
+			},
+			{
+				"added initial arguments conflict with terminal",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r14\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{\\\"x\\\":1}\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r14\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{\\\"x\\\":2}\"}]}}\n\n",
+			},
+			{
+				"delta call_id or output_index drift",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r15\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}\n\n" +
+					"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":4,\"item_id\":\"fc_1\",\"call_id\":\"c2\",\"name\":\"g\",\"delta\":\"{}\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r15\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\",\"arguments\":\"{}\"}]}}\n\n",
+			},
+			{
+				"closed text block extended by terminal",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r16\"}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"item_id\":\"m1\",\"content_index\":0,\"text\":\"A\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r16\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"AB\"}]}]}}\n\n",
+			},
+			{
+				"response id mismatch on terminal",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r17\"}}\n\n" +
+					"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"wrong\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[]}}\n\n",
+			},
+			{
+				"event type status mismatch incomplete with completed status",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r18\"}}\n\n" +
+					"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r18\",\"status\":\"completed\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[]}}\n\n",
+			},
+			{
+				"in_progress vs terminal usage conflict",
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r19\"}}\n\n" +
+					"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r19\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"hi\"}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r19\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":55,\"output_tokens\":2}}}\n\n",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -377,6 +444,23 @@ func TestMessagesToResponsesStreamBoundaries(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("all-zero in_progress usage placeholder replaced by terminal usage", func(t *testing.T) {
+		sse := strings.Join([]string{
+			"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rp1\"}}\n\n",
+			"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"rp1\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"input_tokens_details\":{\"cached_tokens\":0}}}}\n\n",
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"ok\"}\n\n",
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"rp1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":55,\"input_tokens_details\":{\"cached_tokens\":40},\"output_tokens\":3}}}\n\n",
+		}, "")
+		events, err := runSSE(t, sse)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		delta := string(events[len(events)-2].Data)
+		if !strings.Contains(delta, `"input_tokens":15`) || !strings.Contains(delta, `"cache_read_input_tokens":40`) || !strings.Contains(delta, `"output_tokens":3`) {
+			t.Fatalf("unexpected usage after placeholder replacement: %s", delta)
 		}
 	})
 }

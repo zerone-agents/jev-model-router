@@ -87,16 +87,19 @@ type respToMsgTextBlock struct {
 }
 
 type respToMsgToolBlock struct {
-	itemID     string
-	callID     string
-	name       string
-	anthIndex  int
-	started    bool
-	stopped    bool
-	done       bool
-	argBuf     strings.Builder
-	pendingBuf strings.Builder
-	finalArgs  string
+	itemID       string
+	callID       string
+	name         string
+	outputIndex  *int
+	hasAddedArgs bool
+	addedArgsRaw string
+	anthIndex    int
+	started      bool
+	stopped      bool
+	done         bool
+	argBuf       strings.Builder
+	pendingBuf   strings.Builder
+	finalArgs    string
 }
 
 type responsesToMessagesStream struct {
@@ -117,6 +120,7 @@ type responsesToMessagesStream struct {
 	terminalOutput []json.RawMessage
 	usage          responsesToMessagesUsage
 	hasUsage       bool
+	hasRespID      bool
 	respID         string
 	frames         int
 	finished       bool
@@ -166,13 +170,51 @@ func (s *responsesToMessagesStream) enqueue(typ string, payload map[string]any, 
 	s.queue = append(s.queue, MessageEvent{Type: typ, Data: b, Terminal: terminal})
 }
 
+func (s *responsesToMessagesStream) lockResponseID(id string, required bool) error {
+	if id == "" {
+		if required && s.hasRespID {
+			return nativeError(502)
+		}
+		return nil
+	}
+	if s.hasRespID && id != s.respID {
+		return nativeError(502)
+	}
+	if !s.hasRespID {
+		s.respID = id
+		s.hasRespID = true
+	}
+	return nil
+}
+
+func (s *responsesToMessagesStream) checkToolIdentity(tb *respToMsgToolBlock, callID, name string, outputIndex *int) error {
+	if callID != "" && callID != tb.callID {
+		return nativeError(502)
+	}
+	if name != "" && name != tb.name {
+		return nativeError(502)
+	}
+	if outputIndex != nil {
+		if tb.outputIndex != nil && *outputIndex != *tb.outputIndex {
+			return nativeError(502)
+		}
+		if tb.outputIndex == nil {
+			idx := *outputIndex
+			tb.outputIndex = &idx
+		}
+	}
+	return nil
+}
+
 func (s *responsesToMessagesStream) ensureMessageStart(id string) {
 	if s.started {
 		return
 	}
 	s.started = true
-	s.respID = id
-	if s.respID == "" {
+	if id != "" {
+		s.respID = id
+		s.hasRespID = true
+	} else if s.respID == "" {
 		s.respID = "msg_responses"
 	}
 	s.enqueue("message_start", map[string]any{
@@ -354,6 +396,9 @@ func (s *responsesToMessagesStream) reconcileToolArgs(tb *respToMsgToolBlock, fu
 		return nativeError(502)
 	}
 	canonFull := string(compactFull)
+	if tb.hasAddedArgs && canonFull != tb.addedArgsRaw {
+		return nativeError(502)
+	}
 	if tb.stopped {
 		if canonFull != tb.finalArgs {
 			return nativeError(502)
@@ -438,6 +483,7 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 	var env struct {
 		Type         string `json:"type"`
 		ItemID       string `json:"item_id"`
+		OutputIndex  *int   `json:"output_index"`
 		ContentIndex int    `json:"content_index"`
 		Delta        string `json:"delta"`
 		Text         string `json:"text"`
@@ -445,11 +491,12 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		CallID       string `json:"call_id"`
 		Name         string `json:"name"`
 		Item         *struct {
-			ID        string `json:"id"`
-			Type      string `json:"type"`
-			CallID    string `json:"call_id"`
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
+			ID          string `json:"id"`
+			Type        string `json:"type"`
+			CallID      string `json:"call_id"`
+			Name        string `json:"name"`
+			Arguments   string `json:"arguments"`
+			OutputIndex *int   `json:"output_index"`
 		} `json:"item"`
 		Part *struct {
 			Type string `json:"type"`
@@ -482,6 +529,21 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		if env.Response != nil {
 			id = env.Response.ID
 		}
+		if err := s.lockResponseID(id, false); err != nil {
+			return err
+		}
+		if len(env.Usage) > 0 {
+			s.hasUsage = true
+			if err := s.usage.applyStart(env.Usage); err != nil {
+				return err
+			}
+		}
+		if env.Response != nil && len(env.Response.Usage) > 0 {
+			s.hasUsage = true
+			if err := s.usage.applyStart(env.Response.Usage); err != nil {
+				return err
+			}
+		}
 		s.ensureMessageStart(id)
 		return nil
 
@@ -503,10 +565,27 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if s.toolBlocks[itemID] != nil || s.seenCallIDs[callID] {
 				return nativeError(502)
 			}
+			var outIdx *int
+			if env.OutputIndex != nil {
+				v := *env.OutputIndex
+				outIdx = &v
+			} else if env.Item.OutputIndex != nil {
+				v := *env.Item.OutputIndex
+				outIdx = &v
+			}
 			tb := &respToMsgToolBlock{
-				itemID: itemID,
-				callID: callID,
-				name:   name,
+				itemID:      itemID,
+				callID:      callID,
+				name:        name,
+				outputIndex: outIdx,
+			}
+			if env.Item.Arguments != "" {
+				compact, err := parseStrictJSONObjectRaw([]byte(env.Item.Arguments), "function_call.arguments")
+				if err != nil {
+					return nativeError(502)
+				}
+				tb.hasAddedArgs = true
+				tb.addedArgsRaw = string(compact)
 			}
 			s.toolBlocks[itemID] = tb
 			s.toolOrder = append(s.toolOrder, itemID)
@@ -587,6 +666,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			// Tool delta without prior output_item.added is forbidden.
 			return nativeError(502)
 		}
+		if err := s.checkToolIdentity(tb, env.CallID, env.Name, env.OutputIndex); err != nil {
+			return err
+		}
 		return s.emitToolDelta(tb, env.Delta)
 
 	case "response.function_call_arguments.done":
@@ -594,11 +676,8 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		if tb == nil {
 			return nativeError(502)
 		}
-		if env.CallID != "" && env.CallID != tb.callID {
-			return nativeError(502)
-		}
-		if env.Name != "" && env.Name != tb.name {
-			return nativeError(502)
+		if err := s.checkToolIdentity(tb, env.CallID, env.Name, env.OutputIndex); err != nil {
+			return err
 		}
 		if err := s.reconcileToolArgs(tb, env.Arguments); err != nil {
 			return err
@@ -624,11 +703,12 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 				// Tool completed without prior output_item.added is forbidden.
 				return nativeError(502)
 			}
-			if env.Item.CallID != "" && env.Item.CallID != tb.callID {
-				return nativeError(502)
+			outIdx := env.OutputIndex
+			if outIdx == nil {
+				outIdx = env.Item.OutputIndex
 			}
-			if env.Item.Name != "" && env.Item.Name != tb.name {
-				return nativeError(502)
+			if err := s.checkToolIdentity(tb, env.Item.CallID, env.Item.Name, outIdx); err != nil {
+				return err
 			}
 			if err := s.reconcileToolArgs(tb, env.Item.Arguments); err != nil {
 				return err
@@ -648,6 +728,18 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 		if env.Response == nil {
 			return nativeError(502)
 		}
+		if err := s.lockResponseID(env.Response.ID, true); err != nil {
+			return err
+		}
+		if eventType == "response.completed" && env.Response.Status != "completed" {
+			return nativeError(502)
+		}
+		if eventType == "response.incomplete" && env.Response.Status != "incomplete" {
+			return nativeError(502)
+		}
+		if eventType == "response.completed" && env.Response.IncompleteDetails != nil && env.Response.IncompleteDetails.Reason != "" {
+			return nativeError(502)
+		}
 		s.ensureMessageStart(env.Response.ID)
 		if len(env.Response.Error) > 0 && !isRawNull(env.Response.Error) {
 			return nativeError(502)
@@ -657,13 +749,13 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			s.terminalReason = env.Response.IncompleteDetails.Reason
 		}
 		s.terminalOutput = env.Response.Output
-		if len(env.Usage) > 0 && !isRawNull(env.Usage) {
+		if len(env.Usage) > 0 {
 			s.hasUsage = true
 			if err := s.usage.apply(env.Usage); err != nil {
 				return err
 			}
 		}
-		if len(env.Response.Usage) > 0 && !isRawNull(env.Response.Usage) {
+		if len(env.Response.Usage) > 0 {
 			s.hasUsage = true
 			if err := s.usage.apply(env.Response.Usage); err != nil {
 				return err
@@ -694,43 +786,81 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 }
 
 func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
+	seenTerminalTools := map[string]bool{}
+	seenTerminalMsgs := map[string]bool{}
 	for _, ri := range s.terminalOutput {
 		var item struct {
-			ID        string            `json:"id"`
-			Type      string            `json:"type"`
-			CallID    string            `json:"call_id"`
-			Name      string            `json:"name"`
-			Arguments *string           `json:"arguments"`
-			Content   []json.RawMessage `json:"content"`
+			ID          string            `json:"id"`
+			Type        string            `json:"type"`
+			CallID      string            `json:"call_id"`
+			Name        string            `json:"name"`
+			Arguments   *string           `json:"arguments"`
+			OutputIndex *int              `json:"output_index"`
+			Content     []json.RawMessage `json:"content"`
 		}
 		if json.Unmarshal(ri, &item) != nil {
 			return nativeError(502)
 		}
 		switch item.Type {
 		case "message":
-			for _, rc := range item.Content {
-				var part struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" {
+			if item.ID != "" {
+				if seenTerminalMsgs[item.ID] {
 					return nativeError(502)
 				}
+				seenTerminalMsgs[item.ID] = true
+			}
+			for contentIdx, rc := range item.Content {
+				var part struct {
+					Type string  `json:"type"`
+					Text *string `json:"text"`
+				}
+				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" || part.Text == nil {
+					return nativeError(502)
+				}
+				tb := s.getOrCreateTextBlock(item.ID, contentIdx)
+				cur := tb.textBuf.String()
+				if tb.stopped {
+					if *part.Text != cur {
+						return nativeError(502)
+					}
+					continue
+				}
+				if *part.Text != cur {
+					if strings.HasPrefix(*part.Text, cur) {
+						if err := s.emitTextDelta(tb, (*part.Text)[len(cur):]); err != nil {
+							return err
+						}
+					} else {
+						return nativeError(502)
+					}
+				}
+				tb.done = true
 			}
 		case "function_call":
-			// CRITICAL: Only previously output_item.added tools may be reconciled.
-			// A new tool appearing for the first time at terminal MUST fail.
+			// Bidirectional check: reject unknown tools AND duplicate tools in terminal output.
 			tb := s.toolBlocks[item.ID]
-			if tb == nil {
+			if tb == nil || seenTerminalTools[item.ID] {
 				return nativeError(502)
 			}
 			if item.CallID != tb.callID || item.Name != tb.name || item.Arguments == nil {
 				return nativeError(502)
 			}
+			if err := s.checkToolIdentity(tb, item.CallID, item.Name, item.OutputIndex); err != nil {
+				return err
+			}
 			if err := s.reconcileToolArgs(tb, *item.Arguments); err != nil {
 				return err
 			}
+			seenTerminalTools[item.ID] = true
 			tb.done = true
 		default:
+			return nativeError(502)
+		}
+	}
+
+	// Bidirectional check: every previously added tool must appear in terminal output.
+	for _, itemID := range s.toolOrder {
+		if !seenTerminalTools[itemID] {
 			return nativeError(502)
 		}
 	}

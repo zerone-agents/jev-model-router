@@ -115,6 +115,45 @@ func TestMessagesToResponsesE2EErrorCodesAndReuseIsolation(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit strict on HTTP tools rejected by schema (400); omitted strict sends false", func(t *testing.T) {
+		before := respCalls.Load()
+		recTrue := doPost(`{
+			"model":"resp",
+			"max_tokens":64,
+			"messages":[{"role":"user","content":"hi"}],
+			"tools":[{"name":"weather","strict":true,"input_schema":{"type":"object"}}]
+		}`, "")
+		if recTrue.Code != 400 || !strings.Contains(recTrue.Body.String(), "invalid_request_error") {
+			t.Fatalf("expected 400 for explicit strict:true, got %d body=%s", recTrue.Code, recTrue.Body.String())
+		}
+		recFalse := doPost(`{
+			"model":"resp",
+			"max_tokens":64,
+			"messages":[{"role":"user","content":"hi"}],
+			"tools":[{"name":"weather","strict":false,"input_schema":{"type":"object"}}]
+		}`, "")
+		if recFalse.Code != 400 || !strings.Contains(recFalse.Body.String(), "invalid_request_error") {
+			t.Fatalf("expected 400 for explicit strict:false, got %d body=%s", recFalse.Code, recFalse.Body.String())
+		}
+		if respCalls.Load() != before {
+			t.Fatalf("expected 0 upstream calls on schema rejection")
+		}
+
+		recOmit := doPost(`{
+			"model":"resp",
+			"max_tokens":64,
+			"messages":[{"role":"user","content":"weather"}],
+			"tools":[{"name":"weather","input_schema":{"type":"object"}}]
+		}`, "")
+		if recOmit.Code != 200 {
+			t.Fatalf("expected 200 for omitted strict, got %d body=%s", recOmit.Code, recOmit.Body.String())
+		}
+		tools, _ := lastRespBody["tools"].([]any)
+		if len(tools) != 1 || tools[0].(map[string]any)["strict"] != false {
+			t.Fatalf("expected outbound strict:false, got %#v", lastRespBody["tools"])
+		}
+	})
+
 	t.Run("auto excludes incompatible responses candidate and routes to native anthropic", func(t *testing.T) {
 		beforeResp := respCalls.Load()
 		beforeAnth := anthCalls.Load()
