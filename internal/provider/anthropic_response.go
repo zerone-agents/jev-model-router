@@ -27,8 +27,11 @@ func (g *bifrostGenerator) completeMessages(ctx context.Context, t routing.Targe
 	defer bc.Cancel()
 	bc.SetValue(schemas.BifrostContextKeyAllowPerRequestRawOverride, true)
 	bc.SetValue(schemas.BifrostContextKeySendBackRawResponse, true)
-	if t.Provider.EffectiveProtocol() == routing.ProtocolAnthropic {
+	switch t.Provider.EffectiveProtocol() {
+	case routing.ProtocolAnthropic:
 		return completeNativeMessages(bc, client, t, p)
+	case routing.ProtocolOpenAIResponses:
+		return completeMessagesViaResponses(bc, client, t, p)
 	}
 	chat, err := p.chatRequest()
 	if err != nil {

@@ -247,8 +247,8 @@ Real native Messages acceptance used a temporary local Router and official Anthr
 | Entry \ Upstream | `openai` (Chat) | `openai_responses` | `anthropic` |
 | --- | --- | --- | --- |
 | `/v1/chat/completions` | Native | Strict conversion (JSON + SSE) | Conversion |
-| `/v1/responses` | Strict conversion (JSON + SSE) | Native passthrough (JSON + SSE) | Isolated until P2 |
-| `/v1/messages` | Conversion | Isolated until P2 | Native |
+| `/v1/responses` | Strict conversion (JSON + SSE) | Native passthrough (JSON + SSE) | Strict conversion (JSON + SSE, P2 PR-1) |
+| `/v1/messages` | Conversion | Strict conversion (JSON + SSE, P2 PR-2) | Native |
 
 - **Stateless rejections (0 upstream calls)**:
   - Duplicate JSON keys return HTTP `400` (`invalid_request`).
@@ -259,7 +259,7 @@ Real native Messages acceptance used a temporary local Router and official Anthr
   - `Chat -> Responses`: forces `"store": false`, explicitly writes `"strict": false` when omitted, rejects `n > 1`, non-empty `stop`, `logprobs`/`top_logprobs`, `chat_template_kwargs`, `extra_content`, and unconsumed `message.name`; repairs missing parallel tool indexes via `toolCallIndexes`; sorts final `output` by `output_index`; closes empty-argument tools once; delays terminal events until `[DONE]` + clean EOF with optional trailing `usage` (preserving explicit `0`).
   - Output validation rejects unconvertible output items, `encrypted_content`, non-empty `reasoning.content` (including unknown block types), `reasoning.summary`, `reasoning_content`, and `extra_content` thought signatures.
 - **Calibration & reuse**: Responses JSON and SSE terminal usage frames extract verified `input_tokens` and `input_tokens_details.cached_tokens` (preserving explicit `0` vs absent). Native Responses tool continuation reuse operates under an isolated protocol domain (`"responses"`), matching exact trailing `function_call` + `function_call_output` pairs and linking `query_id` only on strict hits.
-- **P2 scope**: `Responses <-> Anthropic Messages` bidirectional conversion remains explicitly isolated until P2.
+- **P2 completed**: `Responses <-> Anthropic Messages` bidirectional conversion (JSON + SSE) is enabled across the full 3×3 protocol matrix.
 
 ## Automatic effort (#58)
 

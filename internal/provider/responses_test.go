@@ -153,13 +153,13 @@ func TestBidirectionalProtocolIsolation(t *testing.T) {
 		t.Fatal("expected Chat encode to reject openai_responses target")
 	}
 
-	// /v1/messages -> openai_responses remains isolated until P2.
+	// /v1/messages -> openai_responses enabled in P2 PR-2.
 	msgPrep, err := PrepareMessages(json.RawMessage(`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`))
 	if err != nil {
 		t.Fatalf("PrepareMessages failed: %v", err)
 	}
-	if err := msgPrep.Check(respTarget); err == nil {
-		t.Fatal("expected Messages Check to reject openai_responses target")
+	if err := msgPrep.Check(respTarget); err != nil {
+		t.Fatalf("expected Messages Check to allow valid request to openai_responses target in P2 PR-2, got %v", err)
 	}
 
 	// /v1/responses -> openai enabled in P1 PR-2; anthropic enabled in P2 PR-1.

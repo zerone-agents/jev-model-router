@@ -62,6 +62,10 @@ func (m *continuation) selectTarget(p *Planner, targets []Target, r Request, o P
 			m.report.Reason = "cross_protocol"
 			break
 		}
+		if m.turn.IsNativeMessages() && t.Provider.EffectiveProtocol() == ProtocolOpenAIResponses {
+			m.report.Reason = "cross_protocol"
+			break
+		}
 		levels := AutomaticEffortLevels(t.Model, t.Provider.EffectiveProtocol())
 		effort := m.entry.Effort
 		if (len(levels) > 0 || effort != "") && !slices.Contains(levels, effort) {

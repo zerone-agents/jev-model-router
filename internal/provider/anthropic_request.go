@@ -18,7 +18,7 @@ type PreparedMessages struct {
 // ForAttempt isolates raw OpenAI usage checks from retries and the reusable
 // request projection. Native Messages reports its input partitions directly.
 func (p *PreparedMessages) ForAttempt(t routing.Target) *PreparedMessages {
-	if t.Provider.EffectiveProtocol() == routing.ProtocolAnthropic {
+	if t.Provider.EffectiveProtocol() == routing.ProtocolAnthropic || t.Provider.EffectiveProtocol() == routing.ProtocolOpenAIResponses {
 		return p
 	}
 	copy := *p
@@ -40,7 +40,8 @@ func (p *PreparedMessages) Check(t routing.Target) error {
 		_, err := p.nativeBody(t)
 		return err
 	case routing.ProtocolOpenAIResponses:
-		return routing.Fail("unsupported_request", "openai_responses upstream is not supported for messages")
+		_, err := buildResponsesBodyFromMessages(t, p)
+		return err
 	}
 	r, err := p.chatRequest()
 	if err != nil {
