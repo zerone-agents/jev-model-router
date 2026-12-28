@@ -284,8 +284,24 @@ func (s *responsesToMessagesStream) addBuffered(n int) error {
 	return nil
 }
 
+func (s *responsesToMessagesStream) hasEarlierOpenTextBlock(tb *respToMsgTextBlock) bool {
+	if tb.key.itemID == "" {
+		return false
+	}
+	for _, entry := range s.blockOrder {
+		other, ok := entry.(*respToMsgTextBlock)
+		if !ok {
+			continue
+		}
+		if other.key.itemID == tb.key.itemID && other.key.contentIndex < tb.key.contentIndex && !other.stopped {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *responsesToMessagesStream) openTextBlock(tb *respToMsgTextBlock) {
-	if tb.started || s.openIdx != -1 {
+	if tb.started || s.openIdx != -1 || s.hasEarlierOpenTextBlock(tb) {
 		return
 	}
 	tb.anthIndex = s.nextAnthIdx
@@ -387,7 +403,7 @@ func (s *responsesToMessagesStream) emitTextDelta(tb *respToMsgTextBlock, delta 
 			return err
 		}
 		tb.pendingBuf.WriteString(delta)
-		if s.openIdx == -1 {
+		if s.openIdx == -1 && !s.hasEarlierOpenTextBlock(tb) {
 			s.openTextBlock(tb)
 		}
 		return nil
@@ -473,6 +489,9 @@ func (s *responsesToMessagesStream) flushPending() error {
 		switch b := entry.(type) {
 		case *respToMsgTextBlock:
 			if b.stopped {
+				continue
+			}
+			if s.hasEarlierOpenTextBlock(b) {
 				continue
 			}
 			if !b.started && (b.pendingBuf.Len() > 0 || b.done) {
@@ -624,9 +643,9 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" {
 					return nativeError(502)
 				}
+				tb := s.getOrCreateTextBlock(env.Item.ID, contentIdx)
 				if part.Text != nil && *part.Text != "" {
-					tb := s.getOrCreateTextBlock(env.Item.ID, contentIdx)
-					if err := s.emitTextDelta(tb, *part.Text); err != nil {
+					if err := s.reconcileTextBlock(tb, *part.Text); err != nil {
 						return err
 					}
 				}
@@ -701,11 +720,11 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if tb.stopped || tb.done {
 				return nativeError(502)
 			}
-			if s.openIdx == -1 {
+			if s.openIdx == -1 && !s.hasEarlierOpenTextBlock(tb) {
 				s.openTextBlock(tb)
 			}
 			if env.Part.Text != nil && *env.Part.Text != "" {
-				return s.emitTextDelta(tb, *env.Part.Text)
+				return s.reconcileTextBlock(tb, *env.Part.Text)
 			}
 			return nil
 		case "refusal":

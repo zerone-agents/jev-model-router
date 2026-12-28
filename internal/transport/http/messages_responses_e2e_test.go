@@ -240,3 +240,118 @@ func TestMessagesToResponsesE2EErrorCodesAndReuseIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestMessagesToResponsesHTTPSSEOrderingAndSnapshotDedup(t *testing.T) {
+	parseBlocks := func(t *testing.T, body string) map[int]string {
+		t.Helper()
+		blocks := map[int]string{}
+		for _, line := range strings.Split(body, "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			raw := strings.TrimPrefix(line, "data: ")
+			var ev struct {
+				Type  string `json:"type"`
+				Index int    `json:"index"`
+				Delta struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"delta"`
+			}
+			if json.Unmarshal([]byte(raw), &ev) == nil && ev.Type == "content_block_delta" && ev.Delta.Type == "text_delta" {
+				blocks[ev.Index] += ev.Delta.Text
+			}
+		}
+		return blocks
+	}
+
+	for _, term := range []struct {
+		name   string
+		event  string
+		status string
+		extra  string
+	}{
+		{"completed", "response.completed", "completed", ""},
+		{"incomplete", "response.incomplete", "incomplete", `,"incomplete_details":{"reason":"max_output_tokens"}`},
+	} {
+		t.Run(term.name, func(t *testing.T) {
+			runCase := func(t *testing.T, sse string) string {
+				t.Helper()
+				respSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, sse)
+				}))
+				defer respSrv.Close()
+				anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(500)
+				}))
+				defer anthSrv.Close()
+
+				h, closeFn := newE2EMessagesResponsesServer(t, respSrv.URL, anthSrv.URL, func(c []routing.Model) string {
+					return "resp"
+				})
+				defer closeFn()
+
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(`{"model":"resp","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+				req.Header.Set("x-api-key", "k")
+				req.Header.Set("anthropic-version", "2023-06-01")
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != 200 {
+					t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+				}
+				return rec.Body.String()
+			}
+
+			t.Run("duplicate initial snapshot A does not emit A twice", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd1\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}}\n\n" +
+					"event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"A\"}}\n\n" +
+					"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"text\":\"A\"}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd1\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[0] != "A" || len(blocks) != 1 {
+					t.Fatalf("expected single block {0: \"A\"}, got %#v\nbody:\n%s", blocks, body)
+				}
+			})
+
+			t.Run("prefix snapshot A then AB emits total AB", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd2\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}}\n\n" +
+					"event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"AB\"}}\n\n" +
+					"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"text\":\"AB\"}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd2\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"AB\"}]}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[0] != "AB" || len(blocks) != 1 {
+					t.Fatalf("expected single block {0: \"AB\"}, got %#v\nbody:\n%s", blocks, body)
+				}
+			})
+
+			t.Run("added [empty, C] then delta(0, A) emits 0=A and 1=C in order", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd3\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"\"},{\"type\":\"output_text\",\"text\":\"C\"}]}}\n\n" +
+					"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"A\"}\n\n" +
+					"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"text\":\"A\"}\n\n" +
+					"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":1,\"text\":\"C\"}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd3\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"C\"}]}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[0] != "A" || blocks[1] != "C" || len(blocks) != 2 {
+					t.Fatalf("expected ordered blocks {0: \"A\", 1: \"C\"}, got %#v\nbody:\n%s", blocks, body)
+				}
+			})
+		})
+	}
+}
