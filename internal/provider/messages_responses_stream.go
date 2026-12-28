@@ -70,6 +70,7 @@ func streamMessagesViaResponses(ctx *schemas.BifrostContext, client *bifrost.Bif
 		outputIndexOwner: map[int]string{},
 		itemOutputIndex:  map[string]int{},
 		doneMsgItems:     map[string]bool{},
+		msgItemIDs:       map[string]bool{},
 		openIdx:          -1,
 	}, nil
 }
@@ -143,6 +144,7 @@ type responsesToMessagesStream struct {
 	outputIndexOwner map[int]string
 	itemOutputIndex  map[string]int
 	doneMsgItems     map[string]bool
+	msgItemIDs       map[string]bool
 
 	queue []MessageEvent
 }
@@ -313,7 +315,13 @@ func (s *responsesToMessagesStream) canOpenBlock(itemID string, isText bool, con
 		}
 		if !s.terminalSeen {
 			for idx := 0; idx < myOut; idx++ {
-				if _, exists := s.outputIndexOwner[idx]; !exists {
+				owner, exists := s.outputIndexOwner[idx]
+				if !exists {
+					return false
+				}
+				// A lower message item may still emit additional content blocks until
+				// its output_item.done or terminal reconciliation completes.
+				if s.msgItemIDs[owner] && !s.doneMsgItems[owner] {
 					return false
 				}
 			}
@@ -530,7 +538,7 @@ func (s *responsesToMessagesStream) flushPending() error {
 					continue
 				}
 				if !b.started {
-					if !(b.pendingBuf.Len() > 0 || b.done) {
+					if b.pendingBuf.Len() == 0 && !b.done {
 						continue
 					}
 					if !s.canOpenBlock(b.key.itemID, true, b.key.contentIndex) {
@@ -580,6 +588,9 @@ func (s *responsesToMessagesStream) flushPending() error {
 }
 
 func (s *responsesToMessagesStream) getOrCreateTextBlock(itemID string, contentIndex int) *respToMsgTextBlock {
+	if itemID != "" {
+		s.msgItemIDs[itemID] = true
+	}
 	key := respTextKey{itemID: itemID, contentIndex: contentIndex}
 	if tb := s.textBlocks[key]; tb != nil {
 		return tb
@@ -689,6 +700,18 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if env.Item.ID != "" && s.doneMsgItems[env.Item.ID] {
 				return nativeError(502)
 			}
+			outIdx := env.OutputIndex
+			if outIdx == nil {
+				outIdx = env.Item.OutputIndex
+			}
+			// Bind output_index and mark message identity BEFORE reconciling initial
+			// text so out-of-order added items (e.g. m1 before m0) stay buffered.
+			if err := s.bindOutputIndex(env.Item.ID, outIdx); err != nil {
+				return err
+			}
+			if env.Item.ID != "" {
+				s.msgItemIDs[env.Item.ID] = true
+			}
 			for contentIdx, rc := range env.Item.Content {
 				var part struct {
 					Type string  `json:"type"`
@@ -704,11 +727,7 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 					}
 				}
 			}
-			outIdx := env.OutputIndex
-			if outIdx == nil {
-				outIdx = env.Item.OutputIndex
-			}
-			return s.bindOutputIndex(env.Item.ID, outIdx)
+			return nil
 		case "function_call":
 			itemID := strings.TrimSpace(env.Item.ID)
 			callID := strings.TrimSpace(env.Item.CallID)

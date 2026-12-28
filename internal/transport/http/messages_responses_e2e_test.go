@@ -405,6 +405,146 @@ func TestMessagesToResponsesHTTPSSEOrderingAndSnapshotDedup(t *testing.T) {
 					t.Fatalf("expected ordered blocks {0: \"A\", 1: \"C\"}, got %#v\nbody:\n%s", blocks, body)
 				}
 			})
+
+			t.Run("added m1(1,[B]) before m0(0,[A]) emits 0=A and 1=B", func(t *testing.T) {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rd7\"}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"B\"}]}}\n\n" +
+					"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m0\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]}}\n\n" +
+					"event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rd7\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m0\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"}]},{\"id\":\"m1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"B\"}]}]}}\n\n"
+				body := runCase(t, sse)
+				if !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("expected clean message_stop, got:\n%s", body)
+				}
+				blocks := parseBlocks(t, body)
+				if blocks[0] != "A" || blocks[1] != "B" || len(blocks) != 2 {
+					t.Fatalf("expected ordered blocks {0: \"A\", 1: \"B\"}, got %#v\nbody:\n%s", blocks, body)
+				}
+			})
 		})
+	}
+}
+
+func TestMessagesToResponsesAll60Permutations(t *testing.T) {
+	evMap := map[string]string{
+		"dA": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m0\",\"content_index\":0,\"delta\":\"A\"}\n\n",
+		"nA": "event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"m0\",\"content_index\":0,\"text\":\"A\"}\n\n",
+		"dB": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m0\",\"content_index\":1,\"delta\":\"B\"}\n\n",
+		"nB": "event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"m0\",\"content_index\":1,\"text\":\"B\"}\n\n",
+		"aF": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\"}}\n\n",
+	}
+	allEvents := []string{"dA", "nA", "dB", "nB", "aF"}
+	var perms [][]string
+	var generate func(used map[string]bool, cur []string)
+	generate = func(used map[string]bool, cur []string) {
+		if len(cur) == len(allEvents) {
+			cp := append([]string(nil), cur...)
+			perms = append(perms, cp)
+			return
+		}
+		for _, e := range allEvents {
+			if used[e] {
+				continue
+			}
+			if e == "nA" && !used["dA"] {
+				continue
+			}
+			if e == "nB" && !used["dB"] {
+				continue
+			}
+			used[e] = true
+			generate(used, append(cur, e))
+			delete(used, e)
+		}
+	}
+	generate(map[string]bool{}, nil)
+	if len(perms) != 30 {
+		t.Fatalf("expected 30 valid permutations, got %d", len(perms))
+	}
+
+	terminals := []struct {
+		name   string
+		event  string
+		status string
+		extra  string
+	}{
+		{"completed", "response.completed", "completed", ""},
+		{"incomplete", "response.incomplete", "incomplete", `,"incomplete_details":{"reason":"max_output_tokens"}`},
+	}
+
+	for _, term := range terminals {
+		for idx, p := range perms {
+			label := term.name + "_" + strings.Join(p, "-")
+			t.Run(label, func(t *testing.T) {
+				var sb strings.Builder
+				sb.WriteString("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"rp\"}}\n\n")
+				sb.WriteString("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m0\",\"type\":\"message\",\"content\":[]}}\n\n")
+				for _, k := range p {
+					sb.WriteString(evMap[k])
+				}
+				sb.WriteString("event: " + term.event + "\ndata: {\"type\":\"" + term.event + "\",\"response\":{\"id\":\"rp\",\"status\":\"" + term.status + "\"" + term.extra + ",\"output\":[{\"id\":\"m0\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A\"},{\"type\":\"output_text\",\"text\":\"B\"}]},{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f1\",\"arguments\":\"{}\"}]}}\n\n")
+				sse := sb.String()
+
+				respSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, sse)
+				}))
+				defer respSrv.Close()
+				anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(500)
+				}))
+				defer anthSrv.Close()
+
+				h, closeFn := newE2EMessagesResponsesServer(t, respSrv.URL, anthSrv.URL, func([]routing.Model) string {
+					return "resp"
+				})
+				defer closeFn()
+
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(`{"model":"resp","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+				req.Header.Set("x-api-key", "k")
+				req.Header.Set("anthropic-version", "2023-06-01")
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				body := rec.Body.String()
+				if rec.Code != 200 || !strings.Contains(body, "event: message_stop") || strings.Contains(body, "event: error") {
+					t.Fatalf("perm %d (%s) failed: code=%d body=%s", idx, label, rec.Code, body)
+				}
+				texts := map[int]string{}
+				toolIdx := -1
+				for _, line := range strings.Split(body, "\n") {
+					if !strings.HasPrefix(line, "data: ") {
+						continue
+					}
+					var ev struct {
+						Type  string `json:"type"`
+						Index int    `json:"index"`
+						Block struct {
+							Type string `json:"type"`
+							ID   string `json:"id"`
+							Name string `json:"name"`
+						} `json:"content_block"`
+						Delta struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"delta"`
+					}
+					if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) != nil {
+						continue
+					}
+					if ev.Type == "content_block_start" && ev.Block.Type == "tool_use" {
+						if toolIdx != -1 || ev.Block.ID != "c1" || ev.Block.Name != "f1" {
+							t.Fatalf("perm %d (%s) unexpected tool block: %+v", idx, label, ev)
+						}
+						toolIdx = ev.Index
+					}
+					if ev.Type == "content_block_delta" && ev.Delta.Type == "text_delta" {
+						texts[ev.Index] += ev.Delta.Text
+					}
+				}
+				if texts[0] != "A" || texts[1] != "B" || len(texts) != 2 || toolIdx != 2 {
+					t.Fatalf("perm %d (%s) wrong order: texts=%#v toolIdx=%d", idx, label, texts, toolIdx)
+				}
+			})
+		}
 	}
 }
