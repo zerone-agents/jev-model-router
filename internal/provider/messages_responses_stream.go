@@ -616,12 +616,19 @@ func (s *responsesToMessagesStream) processEvent(eventType string, raw []byte) e
 			if env.Item.ID != "" && s.doneMsgItems[env.Item.ID] {
 				return nativeError(502)
 			}
-			for _, rc := range env.Item.Content {
+			for contentIdx, rc := range env.Item.Content {
 				var part struct {
-					Type string `json:"type"`
+					Type string  `json:"type"`
+					Text *string `json:"text"`
 				}
 				if json.Unmarshal(rc, &part) != nil || part.Type != "output_text" {
 					return nativeError(502)
+				}
+				if part.Text != nil && *part.Text != "" {
+					tb := s.getOrCreateTextBlock(env.Item.ID, contentIdx)
+					if err := s.emitTextDelta(tb, *part.Text); err != nil {
+						return err
+					}
 				}
 			}
 			outIdx := env.OutputIndex
@@ -979,6 +986,9 @@ func (s *responsesToMessagesStream) reconcileTerminalOutput() error {
 					return nativeError(502)
 				}
 				key := respTextKey{itemID: item.ID, contentIndex: contentIdx}
+				if item.ID != "" && s.doneMsgItems[item.ID] && s.textBlocks[key] == nil {
+					return nativeError(502)
+				}
 				seenTerminalTexts[key] = true
 				tb := s.getOrCreateTextBlock(item.ID, contentIdx)
 				if err := s.reconcileTextBlock(tb, *part.Text); err != nil {
