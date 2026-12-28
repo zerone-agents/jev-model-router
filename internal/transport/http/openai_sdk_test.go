@@ -25,6 +25,26 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		body := string(b)
 		if strings.Contains(body, `"stream":true`) {
 			w.Header().Set("Content-Type", "text/event-stream")
+			if strings.Contains(body, "late reasoning stream") {
+				_, _ = w.Write([]byte(
+					"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"think\"}}]}\n\n" +
+						"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"text\"}}]}\n\n" +
+						"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"LATE\"}}]}\n\n" +
+						"data: {\"id\":\"chat_late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+						"data: [DONE]\n\n",
+				))
+				return
+			}
+			if strings.Contains(body, "reasoning stream") {
+				_, _ = w.Write([]byte(
+					"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"think-1 \"}}]}\n\n" +
+						"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"think-2\"}}]}\n\n" +
+						"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"rs-sse-ok\"}}]}\n\n" +
+						"data: {\"id\":\"chat_rs\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+						"data: [DONE]\n\n",
+				))
+				return
+			}
 			_, _ = w.Write([]byte(
 				"data: {\"id\":\"chat_s\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"fwd-sse-ok\"}}]}\n\n" +
 					"data: {\"id\":\"chat_s\",\"created\":1,\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
@@ -35,6 +55,14 @@ func TestUnmodifiedOpenAISDK(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(body, `"role":"tool"`) && strings.Contains(body, `"call_1"`) && strings.Contains(body, `"ok"`) && strings.Contains(body, `"hello"`) {
 			_, _ = w.Write([]byte(`{"id":"chat_2","created":2,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"replayed-ok"}}]}`))
+			return
+		}
+		if strings.Contains(body, `"role":"tool"`) && strings.Contains(body, `"call_rs_1"`) && strings.Contains(body, `"rs-ok"`) && strings.Contains(body, `"reasoning_content":"plan-json"`) {
+			_, _ = w.Write([]byte(`{"id":"chat_rs_2","created":2,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"rs-replayed-ok"}}]}`))
+			return
+		}
+		if strings.Contains(body, "reasoning json") {
+			_, _ = w.Write([]byte(`{"id":"chat_rs_1","created":1,"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"calling-rs","reasoning_content":"plan-json","tool_calls":[{"id":"call_rs_1","type":"function","function":{"name":"tool_1","arguments":"{}"}}]}}]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"id":"chat_1","created":1,"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"hello","tool_calls":[{"id":"call_1","type":"function","function":{"name":"tool_1","arguments":"{}"}}]}}]}`))

@@ -25,12 +25,16 @@ func responsesSemanticEvent(e provider.ResponsesEvent) bool {
 			Item struct {
 				Type    string            `json:"type"`
 				Content []json.RawMessage `json:"content"`
+				Summary []json.RawMessage `json:"summary"`
 			} `json:"item"`
 		}
 		if json.Unmarshal(e.Data, &body) != nil {
 			return true
 		}
-		if (body.Item.Type == "message" || body.Item.Type == "reasoning") && len(body.Item.Content) == 0 {
+		if body.Item.Type == "message" && len(body.Item.Content) == 0 {
+			return false
+		}
+		if body.Item.Type == "reasoning" && len(body.Item.Content) == 0 && len(body.Item.Summary) == 0 {
 			return false
 		}
 		return true
@@ -45,6 +49,20 @@ func responsesSemanticEvent(e provider.ResponsesEvent) bool {
 			return true
 		}
 		if (body.Part.Type == "output_text" || body.Part.Type == "reasoning_text") && body.Part.Text == "" {
+			return false
+		}
+		return true
+	case "response.reasoning_summary_part.added":
+		var body struct {
+			Part struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"part"`
+		}
+		if json.Unmarshal(e.Data, &body) != nil {
+			return true
+		}
+		if body.Part.Type == "summary_text" && body.Part.Text == "" {
 			return false
 		}
 		return true

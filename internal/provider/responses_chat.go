@@ -193,6 +193,15 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 	var out []any
 	hasSystem := false
 	hasDeveloper := false
+	var pendingReasoning []string
+	consumePendingReasoning := func() string {
+		if len(pendingReasoning) == 0 {
+			return ""
+		}
+		joined := strings.Join(pendingReasoning, "\n")
+		pendingReasoning = nil
+		return joined
+	}
 	for _, rawItem := range rawItems {
 		item, err := decodeRawObjectStrict(rawItem, "input item")
 		if err != nil {
@@ -205,6 +214,56 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 			}
 		}
 		switch itemType {
+		case "reasoning":
+			// Allow replaying Responses reasoning output items that contain only
+			// summary_text entries; reject encrypted_content, raw content, and
+			// any other fields that cannot be represented on Chat Completions.
+			if rawEnc, ok := item["encrypted_content"]; ok && !isRawNull(rawEnc) {
+				return nil, false, false, routing.Fail("unsupported_request", "reasoning.encrypted_content cannot be converted to Chat Completions")
+			}
+			if rawContent, ok := item["content"]; ok && !isRawNull(rawContent) {
+				return nil, false, false, routing.Fail("unsupported_request", "reasoning.content cannot be converted to Chat Completions")
+			}
+			if err := checkAllowedKeys(item, "reasoning", "type", "id", "summary", "status"); err != nil {
+				return nil, false, false, err
+			}
+			if rawID, ok := item["id"]; ok && !isRawNull(rawID) {
+				var id string
+				if json.Unmarshal(rawID, &id) != nil {
+					return nil, false, false, routing.Fail("invalid_request", "reasoning.id must be a string")
+				}
+			}
+			if rawStatus, ok := item["status"]; ok && !isRawNull(rawStatus) {
+				var status string
+				if json.Unmarshal(rawStatus, &status) != nil {
+					return nil, false, false, routing.Fail("invalid_request", "reasoning.status must be a string")
+				}
+			}
+			if rawSummary, ok := item["summary"]; ok && !isRawNull(rawSummary) {
+				var rawParts []json.RawMessage
+				if err := json.Unmarshal(rawSummary, &rawParts); err != nil {
+					return nil, false, false, routing.Fail("invalid_request", "reasoning.summary must be an array")
+				}
+				for _, rp := range rawParts {
+					part, err := decodeRawObjectStrict(rp, "reasoning summary part")
+					if err != nil {
+						return nil, false, false, err
+					}
+					if err := checkAllowedKeys(part, "reasoning summary part", "type", "text"); err != nil {
+						return nil, false, false, err
+					}
+					var pt, text string
+					if json.Unmarshal(part["type"], &pt) != nil || pt != "summary_text" {
+						return nil, false, false, routing.Fail("unsupported_request", "unsupported reasoning summary part type for Chat conversion: "+pt)
+					}
+					if json.Unmarshal(part["text"], &text) != nil {
+						return nil, false, false, routing.Fail("invalid_request", "reasoning summary text must be a string")
+					}
+					if text != "" {
+						pendingReasoning = append(pendingReasoning, text)
+					}
+				}
+			}
 		case "", "message":
 			// Allow self-contained historical message.id returned by our own Responses output.
 			// Server-side item_reference continues to be rejected unconditionally.
@@ -236,7 +295,15 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 			if err != nil {
 				return nil, false, false, err
 			}
-			out = append(out, map[string]any{"role": role, "content": content})
+			msg := map[string]any{"role": role, "content": content}
+			if role == "assistant" {
+				if rc := consumePendingReasoning(); rc != "" {
+					msg["reasoning_content"] = rc
+				}
+			} else if len(pendingReasoning) > 0 {
+				return nil, false, false, routing.Fail("unsupported_request", "reasoning summary cannot be attached without a following assistant message or function_call")
+			}
+			out = append(out, msg)
 		case "function_call":
 			if err := checkAllowedKeys(item, "function_call", "type", "id", "call_id", "name", "arguments", "status"); err != nil {
 				return nil, false, false, err
@@ -261,11 +328,25 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 				if prev, ok := out[len(out)-1].(map[string]any); ok && prev["role"] == "assistant" {
 					calls, _ := prev["tool_calls"].([]any)
 					prev["tool_calls"] = append(calls, tc)
+					if rc := consumePendingReasoning(); rc != "" {
+						if existing, _ := prev["reasoning_content"].(string); existing != "" {
+							prev["reasoning_content"] = existing + "\n" + rc
+						} else {
+							prev["reasoning_content"] = rc
+						}
+					}
 					continue
 				}
 			}
-			out = append(out, map[string]any{"role": "assistant", "tool_calls": []any{tc}})
+			msg := map[string]any{"role": "assistant", "tool_calls": []any{tc}}
+			if rc := consumePendingReasoning(); rc != "" {
+				msg["reasoning_content"] = rc
+			}
+			out = append(out, msg)
 		case "function_call_output":
+			if len(pendingReasoning) > 0 {
+				return nil, false, false, routing.Fail("unsupported_request", "reasoning summary cannot be attached without a following assistant message or function_call")
+			}
 			if err := checkAllowedKeys(item, "function_call_output", "type", "id", "call_id", "output", "status"); err != nil {
 				return nil, false, false, err
 			}
@@ -288,6 +369,9 @@ func convertResponsesInputToChat(rawInput json.RawMessage) ([]any, bool, bool, e
 		default:
 			return nil, false, false, routing.Fail("unsupported_request", "unsupported Responses input item type for Chat conversion: "+itemType)
 		}
+	}
+	if len(pendingReasoning) > 0 {
+		return nil, false, false, routing.Fail("unsupported_request", "reasoning summary cannot be attached without a following assistant message or function_call")
 	}
 	return out, hasSystem, hasDeveloper, nil
 }
@@ -1058,10 +1142,6 @@ func convertChatCompletionToResponses(raw json.RawMessage, externalModel string)
 	}
 	choice := resp.Choices[0]
 	msg := choice.Message
-	// Never swap Chat reasoning_content into Responses reasoning.summary.
-	if msg.ReasoningContent != nil && *msg.ReasoningContent != "" {
-		return nil, routing.Fail("upstream_error", "upstream reasoning_content cannot be mapped to Responses summary")
-	}
 	if choice.FinishReason == nil {
 		return nil, nativeError(502)
 	}
@@ -1089,7 +1169,20 @@ func convertChatCompletionToResponses(raw json.RawMessage, externalModel string)
 		}
 	}
 
-	output := make([]any, 0, 2)
+	output := make([]any, 0, 3)
+	if msg.ReasoningContent != nil && *msg.ReasoningContent != "" {
+		output = append(output, map[string]any{
+			"id":     "rs_" + respID,
+			"type":   "reasoning",
+			"status": "completed",
+			"summary": []any{
+				map[string]any{
+					"type": "summary_text",
+					"text": *msg.ReasoningContent,
+				},
+			},
+		})
+	}
 	var contentParts []any
 	if msg.Content != nil && *msg.Content != "" {
 		contentParts = append(contentParts, map[string]any{
