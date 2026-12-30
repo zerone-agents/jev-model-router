@@ -352,7 +352,7 @@ backoff cap. Waiting does not restore health; a complete successful call does.
 Disabled models are not automatically probed. Configuration errors and content
 rejections are distinguished; generic 400, `request_params_invalid` alone and
 generic 403/404/451 do not alone isolate a model. An explicit inactive Step Plan
-subscription message from the upstream isolates via permanent-failure policy.
+subscription sentence from the upstream isolates via permanent-failure policy.
 
 The instance creates a separate 32-byte health fingerprint key in SQLite,
 independent of the optional managed-credential encryption key. Back up and restore
