@@ -266,7 +266,7 @@ func TestResponsesFailureEventHealthObservation(t *testing.T) {
 		}
 		_ = stream.Close()
 		record := waitHealthRecord(t, service, target)
-		if store.writes != 1 || record.State != health.Isolated || record.Reason != string(health.Permanent) || record.Code != "request_params_invalid" || len(record.FailureTimes) != 1 {
+		if store.writes != 1 || record.State != health.Isolated || record.Reason != string(health.Permanent) || record.Status != 400 || record.Code != "request_params_invalid" || len(record.FailureTimes) != 1 {
 			t.Fatalf("unexpected subscription health: writes=%d record=%+v", store.writes, record)
 		}
 	})
@@ -382,6 +382,121 @@ func TestResponsesFailureAfterCancellationStaysNeutral(t *testing.T) {
 			}
 			if (record.State == health.Isolated) != tc.wantIsolated {
 				t.Fatalf("unexpected health state: %+v", record)
+			}
+		})
+	}
+}
+
+func TestResponsesNonIsolatingFailedEventClassification(t *testing.T) {
+	const secret = "issue188-round2-secret"
+	cases := []struct {
+		name              string
+		errorJSON         string
+		wantStatus        int
+		wantDiag          string
+		wantUpstreamCode  string
+		wantOutcomeStatus int
+		wantOutcomeCode   string
+	}{
+		{"request_params_invalid", `{"type":"request_params_invalid","message":"max_tokens must be positive"}`, 400, "upstream_invalid_request", "request_params_invalid", 400, "request_params_invalid"},
+		{"permission_error", `{"type":"permission_error","message":"permission denied for model"}`, 403, "upstream_permission", "permission_error", 403, "permission_error"},
+		{"invalid_request_error", `{"code":"invalid_request_error","message":"bad parameter"}`, 400, "upstream_invalid_request", "invalid_request_error", 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sse := "event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":0,\"response\":{\"id\":\"resp_fail\",\"model\":\"upstream-resp\",\"status\":\"failed\",\"error\":" + tc.errorJSON + "}}\n\n"
+			stream, target, store, service := newObservedNativeResponses(t, sse, secret)
+			ev, err := stream.Next(context.Background())
+			if err != nil || !ev.Failed || ev.Err == nil {
+				t.Fatalf("expected failed event: %+v err=%v", ev, err)
+			}
+			d := routing.Diagnose(ev.Err)
+			if d.Code != tc.wantDiag || d.UpstreamStatus != tc.wantStatus || d.UpstreamCode != tc.wantUpstreamCode {
+				t.Fatalf("unexpected diagnostic: %+v", d)
+			}
+			outcome := routing.HealthOutcome(ev.Err)
+			if outcome.Kind != "" || outcome.Success || outcome.Status != tc.wantOutcomeStatus || outcome.Code != tc.wantOutcomeCode {
+				t.Fatalf("expected neutral health outcome, got %+v", outcome)
+			}
+			if _, err := stream.Next(context.Background()); err != io.EOF {
+				t.Fatalf("expected EOF after failed frame, got %v", err)
+			}
+			_ = stream.Close()
+			record := waitHealthRecord(t, service, target)
+			if store.writes != 0 || record.State != health.Unknown || record.Reason != "" || record.Status != 0 || len(record.FailureTimes) != 0 {
+				t.Fatalf("neutral failure changed health: writes=%d record=%+v", store.writes, record)
+			}
+		})
+	}
+}
+
+func TestResponsesHTTPStatusHealthClassification(t *testing.T) {
+	const secret = "issue188-http-secret"
+	for _, tc := range []struct {
+		name           string
+		status         int
+		body           string
+		wantKind       health.Kind
+		wantIsolatedAt int
+		wantStatus     int
+	}{
+		{"http_429_limited", 429, `{"error":{"code":"rate_limit_exceeded","message":"slow ` + secret + `"}}`, health.Limited, 1, 429},
+		{"http_500_transient", 500, `{"error":{"code":"server_error","message":"down ` + secret + `"}}`, health.Transient, 3, 500},
+		{"http_502_transient", 502, `{"error":{"code":"server_error","message":"bad gateway ` + secret + `"}}`, health.Transient, 3, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			g, err := New(func(string) ([]byte, error) { return []byte(secret), nil })
+			if err != nil {
+				t.Fatalf("New generator failed: %v", err)
+			}
+			bg := g.(*bifrostGenerator)
+			t.Cleanup(func() { _ = bg.Close() })
+			var key [32]byte
+			key[0] = 9
+			store := &observationStore{}
+			service := health.New(store, health.DefaultPolicy(), nil)
+			bg.SetHealth(service)
+			target, err := bg.Preparer(key)(context.Background(), responsesTarget(srv.URL+"/v1"))
+			if err != nil {
+				t.Fatalf("Preparer failed: %v", err)
+			}
+			t.Cleanup(func() { _ = target.Prepared.Close() })
+			for attempt := 1; attempt <= 3; attempt++ {
+				_, err := bg.CompleteResponses(context.Background(), target, TestResponsesRequest(16))
+				if err == nil {
+					t.Fatalf("attempt %d unexpectedly succeeded", attempt)
+				}
+				outcome := routing.HealthOutcome(err)
+				if outcome.Kind != tc.wantKind || outcome.Status != tc.wantStatus {
+					t.Fatalf("attempt %d health outcome: %+v", attempt, outcome)
+				}
+				diagJSON, _ := json.Marshal(routing.Diagnose(err))
+				if strings.Contains(err.Error(), secret) || strings.Contains(string(diagJSON), secret) {
+					t.Fatalf("HTTP failure leaked secret: err=%v diag=%s", err, diagJSON)
+				}
+				if err := service.Wait(context.Background(), target.HealthIdentity()); err != nil {
+					t.Fatal(err)
+				}
+				record, err := service.Get(target.HealthIdentity())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if attempt < tc.wantIsolatedAt {
+					if record.State == health.Isolated || len(record.FailureTimes) != attempt || record.Reason != string(tc.wantKind) {
+						t.Fatalf("attempt %d unexpectedly isolated: %+v", attempt, record)
+					}
+				} else if record.State != health.Isolated || record.Reason != string(tc.wantKind) || record.Status != tc.wantStatus || len(record.FailureTimes) != attempt {
+					t.Fatalf("attempt %d unexpected health: %+v", attempt, record)
+				}
+			}
+			if store.writes != 3 {
+				t.Fatalf("expected 3 health writes, got %d", store.writes)
 			}
 		})
 	}
