@@ -188,7 +188,7 @@ func responsesReportedError(raw []byte, secrets ...string) *routing.UpstreamErro
 	}
 	status := 502
 	switch reported {
-	case "invalid_request_error", "invalid_request", "unsupported_parameter", "context_length_exceeded", "content_filter", "content_policy_violation":
+	case "invalid_request_error", "invalid_request", "request_params_invalid", "unsupported_parameter", "context_length_exceeded", "content_filter", "content_policy_violation":
 		status = 400
 	case "request_too_large":
 		status = 413
@@ -196,7 +196,7 @@ func responsesReportedError(raw []byte, secrets ...string) *routing.UpstreamErro
 		status = 401
 	case "billing_error", "insufficient_quota", "insufficient_balance", "quota_exceeded":
 		status = 402
-	case "permission_denied_error", "access_terminated_error":
+	case "permission_denied_error", "permission_error", "access_terminated_error":
 		status = 403
 	case "not_found_error", "model_not_found":
 		status = 404

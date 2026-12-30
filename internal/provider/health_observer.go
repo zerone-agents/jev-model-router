@@ -152,7 +152,25 @@ func (s *observedResponses) Next(ctx context.Context) (ResponsesEvent, error) {
 	v, e := s.source.Next(ctx)
 	if v.Terminal {
 		s.terminal = true
-		s.failed = v.Failed
+		s.failed = v.Failed || v.Err != nil
+	}
+	if v.Failed || v.Err != nil {
+		failure := v.Err
+		if failure == nil {
+			failure = routing.Fail("upstream_error", "upstream response failed")
+		}
+		switch {
+		case ctx != nil && ctx.Err() != nil:
+			// Cancellation that arrived before the failure event stays neutral.
+			s.done(ctx, context.Canceled)
+		case s.ctx != nil && s.ctx.Err() != nil:
+			s.done(s.ctx, context.Canceled)
+		default:
+			// A failure event is the authoritative upstream outcome. Use a
+			// non-canceled context so a later EOF or Close cannot overwrite its
+			// classification through context.Cause.
+			s.done(context.Background(), failure)
+		}
 	}
 	if e != nil {
 		observed := e
