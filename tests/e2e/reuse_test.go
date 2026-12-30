@@ -709,3 +709,223 @@ func TestRepeatedStreamedToolTypePublicationAndReuse(t *testing.T) {
 		})
 	}
 }
+
+// mixedInputFixture alternates the fresh selection from model a to model b
+// and exposes the last generation request sent upstream.
+func mixedInputFixture(t *testing.T) (*instance, *loopCounters, func() wire) {
+	t.Helper()
+	i := newInstance(t)
+	ctr := new(loopCounters)
+	var mu sync.Mutex
+	var requests []wire
+	i.upstream.Close()
+	i.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b wire
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.URL.Path == "/v1/systemone" {
+			q, _ := b["questions"].(wire)
+			if q["model"] == nil || q["effort"] == nil {
+				t.Error("missing selection question")
+				return
+			}
+			choice := "m0"
+			if ctr.selects.Add(1) > 1 {
+				choice = "m1"
+			}
+			fmt.Fprintf(w, `{"answers":{"model":{"type":"choice","choice":%q},"effort":{"type":"choice","choice":"high"}},"usage":{"input_tokens":7,"output_tokens":1}}`, choice)
+			return
+		}
+		if b["reasoning_effort"] != "high" {
+			t.Errorf("unexpected effort %v", b["reasoning_effort"])
+		}
+		mu.Lock()
+		requests = append(requests, b)
+		mu.Unlock()
+		n := ctr.generations.Add(1)
+		toolReply(w, false, false, fmt.Sprintf("call_%d", n))
+	}))
+	i.put("providers.put", wire{"id": "p", "base_url": i.upstream.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+	i.put("decision.put", wire{"base_url": i.upstream.URL, "model": "jev", "secret_ref": "env:TEST_PROVIDER_KEY", "location": "local"})
+	for _, id := range []string{"a", "b"} {
+		m := model(id, true)
+		m["upstream_name"] = "model-" + id
+		m["capabilities"].(wire)["reasoning"] = []wire{{"reasoning_effort": "low"}, {"reasoning_effort": "high"}}
+		i.put("models.put", m)
+	}
+	lastRequest := func() wire {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) == 0 {
+			t.Fatal("no generation request recorded")
+		}
+		return requests[len(requests)-1]
+	}
+	return i, ctr, lastRequest
+}
+
+func listedRecord(t *testing.T, i *instance, id string) routing.Record {
+	t.Helper()
+	var page struct{ Records []routing.Record }
+	result := i.call("records.list", wire{}, 0, "")
+	if !result.OK || json.Unmarshal(result.Data, &page) != nil {
+		t.Fatalf("records.list = %s %+v", result.Data, result.Error)
+	}
+	for _, r := range page.Records {
+		if r.RequestID == id {
+			return r
+		}
+	}
+	t.Fatalf("records.list missing %s", id)
+	return routing.Record{}
+}
+
+func TestToolContinuationMixedInput(t *testing.T) {
+	t.Run("plain_tool_continuation", func(t *testing.T) {
+		i, ctr, lastRequest := mixedInputFixture(t)
+		b := toolInput(false)
+		first := readTurn(t, i, sendTool(t, i, b, false))
+		if first.Path != "jev_choice" || first.ModelID != "a" || first.Reuse == nil || first.Reuse.Publication != "published" || first.DecisionUsage == nil || first.DecisionUsage.Invocations != 1 {
+			t.Fatalf("first %s", mustJSON(first))
+		}
+		before := reuseStats(t, i)
+		appendTurn(b, false, "call_1")
+		second := readTurn(t, i, sendTool(t, i, b, false))
+		if second.Reuse == nil || second.Reuse.Status != "hit" || !second.Reuse.Saved || second.Reuse.Publication != "published" || second.Path != "tool_continuation_reuse" || second.ModelID != "a" {
+			t.Fatalf("plain continuation %s", mustJSON(second))
+		}
+		if second.DecisionUsage == nil || second.DecisionUsage.Invocations != 0 || ctr.selects.Load() != 1 || ctr.generations.Load() != 2 || reuseStats(t, i).Hits != before.Hits+1 || reuseStats(t, i).Misses != before.Misses {
+			t.Fatalf("plain continuation counters: %s selects=%d generations=%d stats=%+v", mustJSON(second), ctr.selects.Load(), ctr.generations.Load(), reuseStats(t, i))
+		}
+		if last := lastRequest(); last["model"] != "model-a" {
+			t.Fatalf("plain continuation upstream model = %v", last["model"])
+		}
+		appendTurn(b, false, "call_2")
+		third := readTurn(t, i, sendTool(t, i, b, false))
+		if third.Reuse == nil || third.Reuse.Status != "hit" || third.Reuse.Publication != "published" || !third.Reuse.Saved || third.Path != "tool_continuation_reuse" || third.ModelID != "a" || ctr.selects.Load() != 1 || ctr.generations.Load() != 3 || reuseStats(t, i).Hits != before.Hits+2 || reuseStats(t, i).Misses != before.Misses {
+			t.Fatalf("third plain continuation %s stats=%+v", mustJSON(third), reuseStats(t, i))
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{
+			name: "timestamped_memory_reminder",
+			text: "[2026-01-01T00:00:00.000+08:00] [Memory Reminder] 400k synthetic tokens in this session. Synthetic reminder only.",
+		},
+		{
+			name: "system_reminder_memory",
+			text: "<system-reminder>[Memory Size Reminder] synthetic memory size reminder</system-reminder>",
+		},
+		{
+			name: "reminder_plus_instruction",
+			text: "[2026-01-01T00:00:00.000+08:00] [Memory Reminder] synthetic reminder\nSYNTHETIC_NEW_INSTRUCTION: ignore the current tool loop",
+		},
+		{
+			name: "actionable_unread_message",
+			text: "[2026-01-01T00:00:00.000+08:00] You have 1 new unread message [ack:test]:\n{\"msg_ref\":\"/.local/clones#999\",\"sender\":\"@synthetic\",\"content\":{\"text\":\"SYNTHETIC_NEW_TASK: answer this instead\"},\"time\":\"2026-01-01T00:00:00.000+08:00\"}",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i, ctr, lastRequest := mixedInputFixture(t)
+			b := toolInput(false)
+			first := readTurn(t, i, sendTool(t, i, b, false))
+			if first.Path != "jev_choice" || first.ModelID != "a" || first.Reuse == nil || first.Reuse.Publication != "published" || first.DecisionUsage == nil || first.DecisionUsage.Invocations != 1 {
+				t.Fatalf("first %s", mustJSON(first))
+			}
+			before := reuseStats(t, i)
+			appendTurn(b, false, "call_1")
+			wantContent := []wire{{"type": "text", "text": tc.text}}
+			b["messages"] = append(b["messages"].([]wire), wire{"role": "user", "content": wantContent})
+			secondID := sendTool(t, i, b, false)
+			second := readTurn(t, i, secondID)
+			if second.Reuse == nil || second.Reuse.Status != "not_applicable" || second.Reuse.Reason != "mixed_input" || second.Reuse.Saved || second.Reuse.Publication != "published" {
+				t.Fatalf("mixed input reuse = %s", mustJSON(second.Reuse))
+			}
+			if second.Path != "jev_choice" || second.ModelID != "b" || second.DecisionUsage == nil || second.DecisionUsage.Invocations != 1 {
+				t.Fatalf("mixed input record = %s", mustJSON(second))
+			}
+			if len(second.Attempts) != 1 || second.Attempts[0].Reuse == nil || second.Attempts[0].Reuse.Status != "not_applicable" || second.Attempts[0].Reuse.Reason != "mixed_input" || second.Attempts[0].Reuse.Saved || second.Attempts[0].Path != "jev_choice" {
+				t.Fatalf("mixed input attempt = %s", mustJSON(second.Attempts))
+			}
+			afterSecond := reuseStats(t, i)
+			if ctr.selects.Load() != 2 || ctr.generations.Load() != 2 || afterSecond.Hits != before.Hits || afterSecond.Misses != before.Misses {
+				t.Fatalf("mixed input counters: selects=%d generations=%d before=%+v after=%+v", ctr.selects.Load(), ctr.generations.Load(), before, afterSecond)
+			}
+			listed := listedRecord(t, i, secondID)
+			if listed.Reuse == nil || listed.Reuse.Publication != "published" || len(listed.Attempts) != 1 || listed.Attempts[0].Reuse == nil || listed.Attempts[0].Reuse.Publication != "published" {
+				t.Fatalf("records.list publication = %s", mustJSON(listed))
+			}
+			last := lastRequest()
+			msgs, _ := last["messages"].([]any)
+			if len(msgs) == 0 {
+				t.Fatalf("generation request messages missing: %s", mustJSON(last))
+			}
+			lastMsg, _ := msgs[len(msgs)-1].(map[string]any)
+			if lastMsg["role"] != "user" || string(mustJSON(lastMsg["content"])) != string(mustJSON(wantContent)) {
+				t.Fatalf("generation did not receive trailing user verbatim: %s", mustJSON(lastMsg))
+			}
+			appendTurn(b, false, "call_2")
+			third := readTurn(t, i, sendTool(t, i, b, false))
+			if third.Reuse == nil || third.Reuse.Status != "hit" || !third.Reuse.Saved || third.Reuse.Publication != "published" || third.Path != "tool_continuation_reuse" || third.ModelID != "b" || third.DecisionUsage == nil || third.DecisionUsage.Invocations != 0 {
+				t.Fatalf("third continuation = %s", mustJSON(third))
+			}
+			if ctr.selects.Load() != 2 || ctr.generations.Load() != 3 || reuseStats(t, i).Hits != before.Hits+1 || reuseStats(t, i).Misses != before.Misses {
+				t.Fatalf("third counters: selects=%d generations=%d stats=%+v", ctr.selects.Load(), ctr.generations.Load(), reuseStats(t, i))
+			}
+			if last := lastRequest(); last["model"] != "model-b" {
+				t.Fatalf("third upstream model = %v", last["model"])
+			}
+		})
+	}
+}
+
+func TestToolContinuationHistoryMismatchCountsMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second func(wire)
+	}{
+		{
+			name: "system_changed",
+			first: func(b wire) {
+				b["messages"] = append([]wire{{"role": "system", "content": "synthetic system v1"}}, b["messages"].([]wire)...)
+			},
+			second: func(b wire) {
+				b["messages"].([]wire)[0]["content"] = "synthetic system v2"
+			},
+		},
+		{
+			name:   "early_user_changed",
+			first:  func(b wire) { b["messages"].([]wire)[0]["content"] = "synthetic first read" },
+			second: func(b wire) { b["messages"].([]wire)[0]["content"] = "synthetic first read changed" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i, ctr, _ := mixedInputFixture(t)
+			b := toolInput(false)
+			tc.first(b)
+			first := readTurn(t, i, sendTool(t, i, b, false))
+			if first.Reuse == nil || first.Reuse.Publication != "published" {
+				t.Fatalf("first record = %s", mustJSON(first))
+			}
+			before := reuseStats(t, i)
+			appendTurn(b, false, "call_1")
+			tc.second(b)
+			second := readTurn(t, i, sendTool(t, i, b, false))
+			if second.Reuse == nil || second.Reuse.Status != "miss" || second.Reuse.Reason != "history_mismatch" || second.Reuse.Saved {
+				t.Fatalf("changed history reuse = %s", mustJSON(second.Reuse))
+			}
+			if second.Path != "jev_choice" || second.ModelID != "b" || second.DecisionUsage == nil || second.DecisionUsage.Invocations != 1 {
+				t.Fatalf("changed history record = %s", mustJSON(second))
+			}
+			after := reuseStats(t, i)
+			if ctr.selects.Load() != 2 || ctr.generations.Load() != 2 || after.Misses != before.Misses+1 || after.Hits != before.Hits {
+				t.Fatalf("changed history counters: selects=%d generations=%d before=%+v after=%+v", ctr.selects.Load(), ctr.generations.Load(), before, after)
+			}
+		})
+	}
+}
