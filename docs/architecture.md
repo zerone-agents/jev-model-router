@@ -191,8 +191,10 @@ SQLite stores health and an independent fingerprint key. Health updates do not c
 
 Recognized upstream `permission_denied_error` responses indicate unavailable
 access and isolate immediately using the existing permanent-failure policy.
-Generic 403 and `permission_error` responses remain neutral, as do content/request
-errors and client cancellation. Failed manual checks expose the same safe
+An explicit upstream StepFun inactive Step Plan subscription message also
+isolates immediately (reported safely as `upstream_quota`). Generic 400,
+`request_params_invalid` alone, generic 403 and `permission_error` responses
+remain neutral, as do other content/request errors and client cancellation. Failed manual checks expose the same safe
 diagnostics to the CLI and dashboard without changing management success semantics.
 
 ### Tool continuation reuse

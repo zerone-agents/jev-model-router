@@ -21,6 +21,7 @@ func TestHealthRestartAndExplicitRecovery(t *testing.T) {
 		{"quota", 429, `{"error":{"code":"insufficient_quota","message":"quota"}}`},
 		{"kimi_access_terminated", 403, `{"error":{"type":"access_terminated_error","message":"weekly usage limit reached"}}`},
 		{"kimi_permission_denied", 403, `{"error":{"type":"permission_denied_error","message":"Your current subscription does not have access to Kimi Code right now. Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/"}}`},
+		{"stepfun_inactive_subscription", 400, `{"error":{"type":"request_params_invalid","message":"you have no active step plan subscription"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, probe := range []bool{false, true} {
@@ -143,5 +144,70 @@ func testHealthRestartAndExplicitRecovery(t *testing.T, status int, body string,
 	w := post("/admin/v1/call/models.get", "settings-test", `{"input":{"id":"m"}}`)
 	if !strings.Contains(w.Body.String(), `"state":"healthy"`) || !strings.Contains(w.Body.String(), `"version":3`) {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestOrdinaryRequestParamsInvalidStaysHealthyAndAutoEligible(t *testing.T) {
+	t.Setenv("JEV_ROUTER_SETTINGS_TOKEN", "settings-test")
+	t.Setenv("JEV_ROUTER_INFERENCE_TOKEN", "inference-test")
+	t.Setenv("HEALTH_TEST_KEY", "provider-test")
+	var invalid atomic.Bool
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if invalid.Load() {
+			w.WriteHeader(400)
+			w.Write([]byte(`{"error":{"type":"request_params_invalid","message":"max_tokens must be a positive integer"}}`))
+			return
+		}
+		w.Write([]byte(`{"id":"c","object":"chat.completion","created":1,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer upstream.Close()
+	cfg, e := LoadConfig("", env(nil))
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg.Database = filepath.Join(t.TempDir(), "router.db")
+	h, closeHandler, e := Handler(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer closeHandler()
+	post := func(path, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	b, _ := json.Marshal(map[string]any{"input": map[string]any{"id": "p", "base_url": upstream.URL + "/v1", "secret_ref": "env:HEALTH_TEST_KEY"}, "expected_version": 1, "idempotency_key": "p"})
+	if w := post("/admin/v1/call/providers.put", "settings-test", string(b)); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := post("/admin/v1/call/models.put", "settings-test", `{"input":{"id":"m","provider_id":"p","upstream_name":"up","enabled":true,"location":"cloud","description":"test","capabilities":{"context_limit":8192,"tools":false,"images":false,"structured_output":false}},"expected_version":2,"idempotency_key":"m"}`); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	chat := func(model string) *httptest.ResponseRecorder {
+		return post("/v1/chat/completions", "inference-test", `{"model":"`+model+`","messages":[{"role":"user","content":"hello"}]}`)
+	}
+	if w := chat("m"); w.Code != 200 {
+		t.Fatalf("initial healthy request: %d %s", w.Code, w.Body)
+	}
+	invalid.Store(true)
+	if w := chat("auto"); w.Code != 400 || !strings.Contains(w.Body.String(), `"code":"upstream_invalid_request"`) || !strings.Contains(w.Body.String(), `"upstream_code":"request_params_invalid"`) {
+		t.Fatalf("ordinary request_params_invalid must retain its diagnostic without fallback: %d %s", w.Code, w.Body)
+	}
+	if w := post("/admin/v1/call/models.get", "settings-test", `{"input":{"id":"m"}}`); !strings.Contains(w.Body.String(), `"state":"healthy"`) || strings.Contains(w.Body.String(), `"state":"isolated"`) {
+		t.Fatalf("ordinary request_params_invalid changed healthy state: %s", w.Body)
+	}
+	invalid.Store(false)
+	if w := chat("auto"); w.Code != 200 {
+		t.Fatalf("model excluded from Auto after ordinary 400: %d %s", w.Code, w.Body)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 upstream calls, got %d", calls.Load())
 	}
 }

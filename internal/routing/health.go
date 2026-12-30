@@ -23,6 +23,10 @@ func HealthOutcome(err error) health.Outcome {
 	var u *UpstreamError
 	if errors.As(err, &u) {
 		o := health.Outcome{Status: u.Status, Code: u.ReportedCode, RetryAt: health.ParseRetryAfter(u.RetryAfter, time.Now())}
+		if upstreamSubscriptionInactive(u) {
+			o.Kind = health.Permanent
+			return o
+		}
 		switch u.ReportedCode {
 		case "billing_error", "invalid_api_key", "authentication_error", "access_terminated_error", "insufficient_quota", "quota_exceeded", "model_not_found", "insufficient_balance", "permission_denied_error":
 			o.Kind = health.Permanent
@@ -30,7 +34,7 @@ func HealthOutcome(err error) health.Outcome {
 		case "rate_limit_error", "rate_limit_exceeded":
 			o.Kind = health.Limited
 			return o
-		case "content_filter", "content_policy_violation", "context_length_exceeded", "invalid_request_error", "unsupported_parameter", "request_too_large":
+		case "content_filter", "content_policy_violation", "context_length_exceeded", "invalid_request_error", "request_params_invalid", "unsupported_parameter", "request_too_large":
 			return health.Outcome{}
 		}
 		if u.Status == 429 {
