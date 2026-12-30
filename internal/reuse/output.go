@@ -239,7 +239,19 @@ func (o *response) chatEvent(m obj) bool {
 								return false
 							}
 						}
-					case "type", "id", "extra_content":
+					case "type":
+						s, ok := value.(string)
+						if !ok || s != "function" {
+							return false
+						}
+						if dest[field] != nil {
+							if dest[field] != s {
+								return false
+							}
+							continue
+						}
+						dest[field] = s
+					case "id", "extra_content":
 						if dest[field] != nil {
 							return false
 						}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -532,5 +533,179 @@ func TestSDKPublicationThroughCLI(t *testing.T) {
 	}
 	if c.selects.Load() != 1 || reuseStats(t, i).Hits != 2 {
 		t.Fatal("lost continuation")
+	}
+}
+
+func repeatedToolTypeSSE(id, repeatedType string) string {
+	first := fmt.Sprintf(`data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":%q,"type":"function","function":{"name":"read","arguments":"{\"x\":"}}]},"finish_reason":null}]}
+
+`, id)
+	second := fmt.Sprintf(`data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":%q,"function":{"arguments":"1}"}}]},"finish_reason":null}]}
+
+`, repeatedType)
+	third := `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+`
+	return first + second + third + "data: [DONE]\n\n"
+}
+
+func sseChoices(t *testing.T, body string) []string {
+	t.Helper()
+	var choices []string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
+			continue
+		}
+		var frame wire
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame); err != nil {
+			t.Fatalf("invalid SSE frame %q: %v", line, err)
+		}
+		choices = append(choices, string(mustJSON(frame["choices"])))
+	}
+	return choices
+}
+
+func assertToolSSE(t *testing.T, got, want string) {
+	t.Helper()
+	if !strings.Contains(got, "data: [DONE]") {
+		t.Fatalf("missing terminal SSE frame: %s", got)
+	}
+	g, w := sseChoices(t, got), sseChoices(t, want)
+	if len(g) != len(w) {
+		t.Fatalf("SSE frame count = %d, want %d: %s", len(g), len(w), got)
+	}
+	for i := range w {
+		if g[i] != w[i] {
+			t.Fatalf("SSE frame %d changed:\n got: %s\nwant: %s", i, g[i], w[i])
+		}
+	}
+}
+
+func TestRepeatedStreamedToolTypePublicationAndReuse(t *testing.T) {
+	for _, tc := range []struct {
+		name, repeatedType, publication string
+		reuse                           bool
+	}{
+		{name: "repeated-function", repeatedType: "function", publication: "published", reuse: true},
+		{name: "conflicting-type", repeatedType: "tool", publication: "unsupported_output", reuse: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := newInstance(t)
+			ctr := new(loopCounters)
+			var mu sync.Mutex
+			var models []string
+			i.upstream.Close()
+			i.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var b wire
+				if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+					t.Error(err)
+					return
+				}
+				if r.URL.Path == "/v1/systemone" {
+					q, _ := b["questions"].(wire)
+					if q["privacy"] != nil {
+						fmt.Fprint(w, `{"answers":{"privacy":{"type":"choice","choice":"non_sensitive"}},"usage":{"input_tokens":1,"output_tokens":1}}`)
+						return
+					}
+					if q["model"] == nil || q["effort"] == nil {
+						t.Error("missing selection question")
+					}
+					ctr.selects.Add(1)
+					fmt.Fprint(w, `{"answers":{"model":{"type":"choice","choice":"m0"},"effort":{"type":"choice","choice":"high"}},"usage":{"input_tokens":1,"output_tokens":1}}`)
+					return
+				}
+				if b["reasoning_effort"] != "high" {
+					t.Errorf("unexpected effort %v", b["reasoning_effort"])
+				}
+				modelName, _ := b["model"].(string)
+				mu.Lock()
+				models = append(models, modelName)
+				mu.Unlock()
+				n := ctr.generations.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, repeatedToolTypeSSE(fmt.Sprintf("call_%d", n), tc.repeatedType))
+			}))
+			i.put("providers.put", wire{"id": "p", "base_url": i.upstream.URL + "/v1", "secret_ref": "env:TEST_PROVIDER_KEY"})
+			i.put("decision.put", wire{"base_url": i.upstream.URL, "model": "jev", "secret_ref": "env:TEST_PROVIDER_KEY", "location": "local"})
+			for _, id := range []string{"a", "b"} {
+				m := model(id, true)
+				m["upstream_name"] = "model-" + id
+				m["capabilities"].(wire)["reasoning"] = []wire{{"reasoning_effort": "low"}, {"reasoning_effort": "high"}}
+				i.put("models.put", m)
+			}
+			send := func(body wire) (string, string) {
+				t.Helper()
+				req, _ := http.NewRequest("POST", i.server.URL+"/v1/chat/completions", strings.NewReader(string(mustJSON(body))))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer inference-secret")
+				resp, err := i.server.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != 200 {
+					t.Fatalf("response %d %s %v", resp.StatusCode, data, err)
+				}
+				return resp.Header.Get("X-Request-ID"), string(data)
+			}
+
+			b := toolInput(false)
+			b["stream"] = true
+			firstID, firstBody := send(b)
+			assertToolSSE(t, firstBody, repeatedToolTypeSSE("call_1", tc.repeatedType))
+			first := readTurn(t, i, firstID)
+			if first.Reuse == nil || first.Reuse.Publication != tc.publication || len(first.Attempts) != 1 || first.Attempts[0].Reuse == nil || first.Attempts[0].Reuse.Publication != tc.publication {
+				t.Fatalf("first publication = %s, want %s", mustJSON(first), tc.publication)
+			}
+			if first.EffectiveEffort != "high" || first.ModelID == "" || ctr.selects.Load() != 1 || ctr.generations.Load() != 1 {
+				t.Fatalf("first record = %s, selects=%d generations=%d", mustJSON(first), ctr.selects.Load(), ctr.generations.Load())
+			}
+
+			appendTurn(b, false, "call_1")
+			secondID, secondBody := send(b)
+			assertToolSSE(t, secondBody, repeatedToolTypeSSE("call_2", tc.repeatedType))
+			second := readTurn(t, i, secondID)
+			if tc.reuse {
+				if second.ModelID != first.ModelID || second.EffectiveEffort != "high" || second.Path != "tool_continuation_reuse" {
+					t.Fatalf("continuation lost model or effort: first=%s second=%s", mustJSON(first), mustJSON(second))
+				}
+				if second.Reuse == nil || second.Reuse.Status != "hit" || !second.Reuse.Saved || second.Reuse.Publication != "published" {
+					t.Fatalf("second reuse = %s", mustJSON(second.Reuse))
+				}
+				if len(second.Attempts) != 1 || second.Attempts[0].Reuse == nil || second.Attempts[0].Reuse.Publication != "published" {
+					t.Fatalf("second attempts = %s", mustJSON(second.Attempts))
+				}
+				if ctr.selects.Load() != 1 || ctr.generations.Load() != 2 || reuseStats(t, i).Hits != 1 {
+					t.Fatalf("selects=%d generations=%d stats=%+v", ctr.selects.Load(), ctr.generations.Load(), reuseStats(t, i))
+				}
+				mu.Lock()
+				seen := append([]string(nil), models...)
+				mu.Unlock()
+				if len(seen) != 2 || seen[0] != seen[1] || seen[0] == "" {
+					t.Fatalf("models = %v", seen)
+				}
+				var page struct {
+					Total   int
+					Records []routing.Record
+				}
+				result := i.call("records.list", wire{}, 0, "")
+				if !result.OK || json.Unmarshal(result.Data, &page) != nil || page.Total != 2 {
+					t.Fatalf("records.list = %s %+v", result.Data, result.Error)
+				}
+				for _, r := range page.Records {
+					if r.Reuse == nil || r.Reuse.Publication != "published" {
+						t.Fatalf("record via records.list missing publication: %s", mustJSON(r))
+					}
+				}
+			} else {
+				if second.Reuse == nil || second.Reuse.Status == "hit" || second.Reuse.Saved || second.Reuse.Publication != "unsupported_output" {
+					t.Fatalf("conflicting type still reused: %s", mustJSON(second.Reuse))
+				}
+				if ctr.selects.Load() != 2 || ctr.generations.Load() != 2 || reuseStats(t, i).Entries != 0 || reuseStats(t, i).Hits != 0 {
+					t.Fatalf("selects=%d generations=%d stats=%+v", ctr.selects.Load(), ctr.generations.Load(), reuseStats(t, i))
+				}
+			}
+		})
 	}
 }

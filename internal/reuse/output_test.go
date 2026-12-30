@@ -1,6 +1,9 @@
 package reuse
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestStreamPublish(t *testing.T) {
 	for _, end := range []string{"", "[DONE]", "bad"} {
@@ -90,5 +93,136 @@ func TestInterleavedSignedChat(t *testing.T) {
 		if (l.Model == "a") != (results == b+","+tool || results == tool+","+b) {
 			t.Fatal(results, l)
 		}
+	}
+}
+
+func TestRepeatedToolTypeAcrossDeltas(t *testing.T) {
+	c := New(DefaultConfig())
+	turn := c.Begin(false)
+	turn.Input(chat(user), true, false)
+	for _, s := range []string{
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"x\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}`,
+		"[DONE]",
+	} {
+		turn.Observe([]byte("data: " + s + "\n\n"))
+	}
+	calls := array(turn.output.msg["tool_calls"])
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %v", calls)
+	}
+	call := object(calls[0])
+	fn := object(call["function"])
+	if call["id"] != "a" || call["type"] != "function" || fn["name"] != "read" || fn["arguments"] != `{"x":1}` {
+		t.Fatalf("assembled call = %v", call)
+	}
+	if got := turn.Complete(Decision{Model: "a", Target: "one"}); got != "published" {
+		t.Fatalf("publication = %q, want published", got)
+	}
+
+	next := c.Begin(false)
+	next.Input(chat(user+`,{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"read","arguments":"{\"x\":1}"}}]},`+tool), true, false)
+	l, r := next.Lookup(false)
+	if l.Model != "a" || r.Reason != "" {
+		t.Fatalf("lookup = %+v, %+v", l, r)
+	}
+}
+
+func TestRepeatedToolTypeKeepsParallelCallsSeparate(t *testing.T) {
+	c := New(DefaultConfig())
+	turn := c.Begin(false)
+	turn.Input(chat(user), true, false)
+	for _, s := range []string{
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"x\":"}},{"index":1,"id":"b","type":"function","function":{"name":"read","arguments":"{\"y\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"1}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"type":"function","function":{"arguments":"2}"}}]},"finish_reason":"tool_calls"}]}`,
+		"[DONE]",
+	} {
+		turn.Observe([]byte("data: " + s + "\n\n"))
+	}
+	calls := array(turn.output.msg["tool_calls"])
+	if len(calls) != 2 {
+		t.Fatalf("tool calls = %v", calls)
+	}
+	for i, want := range []struct{ id, args string }{{"a", `{"x":1}`}, {"b", `{"y":2}`}} {
+		call := object(calls[i])
+		fn := object(call["function"])
+		if call["id"] != want.id || call["type"] != "function" || fn["name"] != "read" || fn["arguments"] != want.args {
+			t.Fatalf("call %d = %v", i, call)
+		}
+	}
+	if got := turn.Complete(Decision{Model: "a", Target: "one"}); got != "published" {
+		t.Fatalf("publication = %q, want published", got)
+	}
+}
+
+func TestInvalidRepeatedToolTypePreventsPublication(t *testing.T) {
+	framesFor := func(firstType, nextType string) []string {
+		firstTypeField := ""
+		if firstType != "" {
+			firstTypeField = `,"type":` + firstType
+		}
+		nextTypeField := ""
+		if nextType != "" {
+			nextTypeField = `,"type":` + nextType
+		}
+		return []string{
+			`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a"` + firstTypeField + `,"function":{"name":"read","arguments":"{"}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0` + nextTypeField + `,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}`,
+			"[DONE]",
+		}
+	}
+	assertFramesValid := func(t *testing.T, frames []string) {
+		t.Helper()
+		for _, frame := range frames[:2] {
+			if !json.Valid([]byte(frame)) {
+				t.Fatalf("test frame is not valid JSON: %s", frame)
+			}
+		}
+	}
+	run := func(t *testing.T, frames []string, wantPublication string, wantEntries int) {
+		t.Helper()
+		assertFramesValid(t, frames)
+		c := New(DefaultConfig())
+		turn := c.Begin(false)
+		turn.Input(chat(user), true, false)
+		for _, s := range frames {
+			turn.Observe([]byte("data: " + s + "\n\n"))
+		}
+		if wantPublication == "published" {
+			calls := array(turn.output.msg["tool_calls"])
+			if len(calls) != 1 {
+				t.Fatalf("tool calls = %v", calls)
+			}
+			call := object(calls[0])
+			fn := object(call["function"])
+			if call["type"] != "function" || fn["arguments"] != "{}" {
+				t.Fatalf("assembled control call = %v", call)
+			}
+		}
+		if got := turn.Complete(Decision{Model: "a", Target: "one"}); got != wantPublication {
+			t.Fatalf("publication = %q, want %q", got, wantPublication)
+		}
+		if c.Stats().Entries != wantEntries {
+			t.Fatalf("entries = %d, want %d", c.Stats().Entries, wantEntries)
+		}
+	}
+
+	t.Run("same-function-control-publishes", func(t *testing.T) {
+		run(t, framesFor(`"function"`, `"function"`), "published", 1)
+	})
+	for _, tc := range []struct {
+		name  string
+		first string
+		next  string
+	}{
+		{"conflict", `"function"`, `"tool"`},
+		{"malformed-first", `"tool"`, `"function"`},
+		{"malformed-repeat", `"function"`, `7`},
+		{"null-repeat", `"function"`, `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run(t, framesFor(tc.first, tc.next), "unsupported_output", 0)
+		})
 	}
 }
