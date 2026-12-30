@@ -92,3 +92,96 @@ func TestInterleavedSignedChat(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedToolTypeAcrossDeltas(t *testing.T) {
+	c := New(DefaultConfig())
+	turn := c.Begin(false)
+	turn.Input(chat(user), true, false)
+	for _, s := range []string{
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"x\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}`,
+		"[DONE]",
+	} {
+		turn.Observe([]byte("data: " + s + "\n\n"))
+	}
+	calls := array(turn.output.msg["tool_calls"])
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %v", calls)
+	}
+	call := object(calls[0])
+	fn := object(call["function"])
+	if call["id"] != "a" || call["type"] != "function" || fn["name"] != "read" || fn["arguments"] != `{"x":1}` {
+		t.Fatalf("assembled call = %v", call)
+	}
+	if got := turn.Complete(Decision{Model: "a", Target: "one"}); got != "published" {
+		t.Fatalf("publication = %q, want published", got)
+	}
+
+	next := c.Begin(false)
+	next.Input(chat(user+`,{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"read","arguments":"{\"x\":1}"}}]},`+tool), true, false)
+	l, r := next.Lookup(false)
+	if l.Model != "a" || r.Reason != "" {
+		t.Fatalf("lookup = %+v, %+v", l, r)
+	}
+}
+
+func TestRepeatedToolTypeKeepsParallelCallsSeparate(t *testing.T) {
+	c := New(DefaultConfig())
+	turn := c.Begin(false)
+	turn.Input(chat(user), true, false)
+	for _, s := range []string{
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"x\":"}},{"index":1,"id":"b","type":"function","function":{"name":"read","arguments":"{\"y\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"1}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"type":"function","function":{"arguments":"2}"}}]},"finish_reason":"tool_calls"}]}`,
+		"[DONE]",
+	} {
+		turn.Observe([]byte("data: " + s + "\n\n"))
+	}
+	calls := array(turn.output.msg["tool_calls"])
+	if len(calls) != 2 {
+		t.Fatalf("tool calls = %v", calls)
+	}
+	for i, want := range []struct{ id, args string }{{"a", `{"x":1}`}, {"b", `{"y":2}`}} {
+		call := object(calls[i])
+		fn := object(call["function"])
+		if call["id"] != want.id || call["type"] != "function" || fn["name"] != "read" || fn["arguments"] != want.args {
+			t.Fatalf("call %d = %v", i, call)
+		}
+	}
+	if got := turn.Complete(Decision{Model: "a", Target: "one"}); got != "published" {
+		t.Fatalf("publication = %q, want published", got)
+	}
+}
+
+func TestInvalidRepeatedToolTypePreventsPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+		next  string
+	}{
+		{"conflict", `{"type":"function","function":{"arguments":"1}"`, `{"type":"tool","function":{"arguments":"2}"`},
+		{"malformed-first", `{"type":"tool","function":{"arguments":"1}"`, `{"type":"tool","function":{"arguments":"2}"`},
+		{"malformed-repeat", `{"type":"function","function":{"arguments":"1}"`, `{"type":7,"function":{"arguments":"2}"`},
+		{"null-repeat", `{"type":"function","function":{"arguments":"1}"`, `{"type":null,"function":{"arguments":"2}"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(DefaultConfig())
+			turn := c.Begin(false)
+			turn.Input(chat(user), true, false)
+			frames := []string{
+				`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a",` + tc.first + `}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,` + tc.next + `}}]},"finish_reason":"tool_calls"}]}`,
+				"[DONE]",
+			}
+			for _, s := range frames {
+				turn.Observe([]byte("data: " + s + "\n\n"))
+			}
+			if got := turn.Complete(Decision{Model: "a", Target: "one"}); got != "unsupported_output" {
+				t.Fatalf("publication = %q, want unsupported_output", got)
+			}
+			if c.Stats().Entries != 0 {
+				t.Fatalf("entries = %d, want 0", c.Stats().Entries)
+			}
+		})
+	}
+}
